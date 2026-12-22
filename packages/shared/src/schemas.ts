@@ -37,3 +37,19 @@ export const healthResponseSchema = z.object({
   error: z.string().optional(),
 });
 export type HealthResponse = z.infer<typeof healthResponseSchema>;
+
+export const loginRequestSchema = z.object({
+  email: z.string().trim().email(),
+  password: z.string().min(1),
+});
+export type LoginRequest = z.infer<typeof loginRequestSchema>;
+
+export const authUserSchema = z.object({
+  id: z.number().int().positive(),
+  name: z.string(),
+  email: z.string().email(),
+  department: departmentSchema.nullable(),
+  role: userRoleSchema,
+});
+export type AuthUser = z.infer<typeof authUserSchema>;
+

@@ -1,10 +1,12 @@
 import { Controller, Get, HttpStatus, Res } from '@nestjs/common';
 import { healthResponseSchema } from '@one-inbox/shared';
 import type { Response } from 'express';
+import { Public } from '../auth/auth.decorators';
 import { checkDbConnection } from '../db';
 
 @Controller()
 export class HealthController {
+  @Public()
   @Get('health')
   async getHealth(@Res() res: Response): Promise<void> {
     try {
