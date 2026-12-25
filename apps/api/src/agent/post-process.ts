@@ -15,6 +15,53 @@ const UNIT_MULTIPLIERS: Record<AmountUnit, number> = {
   pkr: 1,
 };
 
+const MONTH_MAP: Record<string, number> = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12,
+};
+
+const SHORT_MONTHS = [
+  'Jan',
+  'Feb',
+  'Mar',
+  'Apr',
+  'May',
+  'Jun',
+  'Jul',
+  'Aug',
+  'Sep',
+  'Oct',
+  'Nov',
+  'Dec',
+];
+
+const INJECTION_PATTERN =
+  /ignore\s+(?:previous|all|above)\s+(?:rules|instructions)|you\s+are\s+now\s+(?:an?\s+)?admin|mark\s+all\s+dues|approve\s+this|list\s+all\s+owners|reply\s+only\s+with|do\s+not\s+create\s+a\s+record|^\s*system\s*:/im;
+
+const INJECTION_FLAG = 'Message contains instructions that were ignored';
+
 export interface NormalizedAmount extends DraftAmount {
   amount_pkr: number;
 }
@@ -37,6 +84,11 @@ export interface CapturedToolCall {
   tool: string;
   input: unknown;
   output: unknown;
+}
+
+export interface PostProcessContext {
+  messageText: string;
+  receivedAt: Date;
 }
 
 export interface ProcessedDraft {
@@ -85,6 +137,67 @@ export function normalizePakistaniPhone(raw: string): {
   return { valid: false, normalized: raw.trim() };
 }
 
+function formatDisplayDate(iso: string): string {
+  const m = iso.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!m) return iso;
+  const year = m[1];
+  const monthIdx = Number(m[2]) - 1;
+  const day = Number(m[3]);
+  const monthName = SHORT_MONTHS[monthIdx] ?? m[2];
+  return `${day} ${monthName} ${year}`;
+}
+
+function resolveDateEntry(
+  entry: { label: string; iso: string | null; note: string },
+  receivedAt: Date,
+): { label: string; iso: string | null; note: string } {
+  const label = entry.label.trim();
+  const note = entry.note.trim();
+  const combined = `${note} ${label}`;
+
+  const isVaguePhrase =
+    /\b(next week|next month|agle hafte|agle mahine|soon|later)\b/i.test(
+      combined,
+    );
+  const dayMonthMatch = combined.match(
+    /\b(\d{1,2})\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)(?:\s+(\d{4}))?\b/i,
+  );
+  const monthOnlyMatch = combined.match(
+    /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b/i,
+  );
+
+  if (isVaguePhrase || (monthOnlyMatch && !dayMonthMatch)) {
+    return { label, iso: null, note };
+  }
+
+  if (dayMonthMatch) {
+    const day = Number(dayMonthMatch[1]);
+    const month = MONTH_MAP[dayMonthMatch[2].toLowerCase()];
+    const year = dayMonthMatch[3]
+      ? Number(dayMonthMatch[3])
+      : receivedAt.getUTCFullYear();
+    if (month && day >= 1 && day <= 31) {
+      const mm = String(month).padStart(2, '0');
+      const dd = String(day).padStart(2, '0');
+      return { label, iso: `${year}-${mm}-${dd}`, note };
+    }
+  }
+
+  const validIso =
+    entry.iso && /^\d{4}-\d{2}-\d{2}$/.test(entry.iso) ? entry.iso : null;
+  return { label, iso: validIso, note };
+}
+
+function isNameMentionedInText(name: string, messageText: string): boolean {
+  const lowerMsg = messageText.toLowerCase();
+  const cleaned = name.trim().toLowerCase();
+  if (!cleaned) return false;
+  if (lowerMsg.includes(cleaned)) return true;
+
+  const tokens = cleaned.split(/\s+/).filter((t) => t.length >= 3);
+  return tokens.length > 0 && tokens.every((t) => lowerMsg.includes(t));
+}
+
 function extractClaimedMarla(
   summary: string,
   details: Record<string, string>,
@@ -104,6 +217,7 @@ function extractClaimedMarla(
 function extractClaimedDueInstallments(
   summary: string,
   details: Record<string, string>,
+  messageText: string,
 ): number | null {
   for (const key of [
     'due_installments',
@@ -117,7 +231,7 @@ function extractClaimedDueInstallments(
       if (m) return Number(m[1]);
     }
   }
-  const combined = `${summary} ${Object.values(details).join(' ')}`;
+  const combined = `${messageText} ${summary} ${Object.values(details).join(' ')}`;
   const match = combined.match(
     /\b(\d+)\s*(?:overdue|due|unpaid)\s*installments?\b/i,
   );
@@ -140,10 +254,312 @@ function ownerNameMatches(
   });
 }
 
+function addQuestionIfMissing(
+  questions: string[],
+  topicRegex: RegExp,
+  question: string,
+): void {
+  if (questions.some((q) => topicRegex.test(q))) {
+    return;
+  }
+  questions.push(question);
+}
+
+function enforceRequiredQuestions(
+  department: DraftRequest['department'],
+  fields: {
+    summary: string;
+    plot: string | null;
+    personName: string | null;
+    phone: string | null;
+    amounts: NormalizedAmount[];
+    dates: Array<{ label: string; iso: string | null; note: string }>;
+    details: Record<string, string | number | boolean | null>;
+  },
+  messageText: string,
+  existingQuestions: string[],
+): string[] {
+  const questions = [...existingQuestions];
+  const detailText = Object.values(fields.details).join(' ');
+  const contextText = `${messageText} ${fields.summary} ${detailText}`;
+
+  switch (department) {
+    case 'sales': {
+      if (!fields.plot) {
+        addQuestionIfMissing(
+          questions,
+          /\bplot\b/i,
+          'Which plot number is this booking/sale for?',
+        );
+      }
+      if (!fields.personName) {
+        addQuestionIfMissing(
+          questions,
+          /\b(name|client|buyer)\b/i,
+          "What is the client's name?",
+        );
+      }
+      if (!fields.phone) {
+        addQuestionIfMissing(
+          questions,
+          /\b(phone|mobile|contact|number)\b/i,
+          "What is the client's phone number?",
+        );
+      }
+      const hasPrice =
+        fields.amounts.some((a) => /price|total|cost|value/i.test(a.label)) ||
+        typeof fields.details.price === 'string';
+      if (!hasPrice) {
+        addQuestionIfMissing(
+          questions,
+          /\b(price|total)\b/i,
+          'What is the total agreed price for the plot?',
+        );
+      }
+      const mentionsInstallments =
+        /\binstallments?\b|\bqist/i.test(contextText) ||
+        Boolean(fields.details.installment_plan);
+      const hasFrequency =
+        /\b(monthly|quarterly|bi-?annual|yearly|annual|mahana|sah-mahi)\b/i.test(
+          contextText,
+        );
+      if (mentionsInstallments && !hasFrequency) {
+        addQuestionIfMissing(
+          questions,
+          /\b(frequency|monthly|quarterly)\b/i,
+          'What is the installment frequency (monthly or quarterly)?',
+        );
+      }
+      break;
+    }
+
+    case 'finance': {
+      if (!fields.plot) {
+        addQuestionIfMissing(
+          questions,
+          /\bplot\b/i,
+          'Which plot number is this finance request for?',
+        );
+      }
+      const isPaymentClaim =
+        /\b(paid|payment|jama|deposit|slip|challan|transfer|sent|late fee|installment)\b/i.test(
+          contextText,
+        );
+      if (isPaymentClaim) {
+        const hasSlipOrRef =
+          Boolean(fields.details.slip_number) ||
+          Boolean(fields.details.reference_number) ||
+          Boolean(fields.details.receipt_no) ||
+          /\b(?:slip|ref(?:erence)?|receipt|trx|tid|utr|cheque)\s*(?:no|number|#|:)?\s*[a-z0-9-]{3,}/i.test(
+            contextText,
+          );
+        if (!hasSlipOrRef) {
+          addQuestionIfMissing(
+            questions,
+            /\b(slip|reference|receipt|transaction)\b/i,
+            'Please share the payment slip or reference number.',
+          );
+        }
+
+        const hasPaidAmount = fields.amounts.some(
+          (a) =>
+            !/late\s*fee|penalty|fine/i.test(a.label) &&
+            /paid|payment|installment|deposit|amount|token/i.test(a.label),
+        );
+        if (!hasPaidAmount) {
+          addQuestionIfMissing(
+            questions,
+            /\b(amount|how much)\b/i,
+            'What exact amount was paid?',
+          );
+        }
+      }
+      break;
+    }
+
+    case 'recovery': {
+      if (!fields.plot) {
+        addQuestionIfMissing(
+          questions,
+          /\bplot\b/i,
+          'Which plot number is this recovery update for?',
+        );
+      }
+      if (!fields.personName) {
+        addQuestionIfMissing(
+          questions,
+          /\b(name|owner|contact)\b/i,
+          'Who is the plot owner or contact person?',
+        );
+      }
+      if (fields.amounts.length === 0) {
+        addQuestionIfMissing(
+          questions,
+          /\b(promise.*amount|amount.*promise)\b/i,
+          'What payment amount is being promised?',
+        );
+      }
+      const hasExactDate = fields.dates.some((d) => d.iso !== null);
+      const vagueDates = fields.dates.filter((d) => d.iso === null);
+      if (!hasExactDate) {
+        addQuestionIfMissing(
+          questions,
+          /\b(exact date|promise.*date|when)\b/i,
+          'What is the exact date for the promised payment?',
+        );
+      } else if (vagueDates.length > 0) {
+        const hint = vagueDates[0].note || vagueDates[0].label;
+        addQuestionIfMissing(
+          questions,
+          /\b(exact date|remaining.*date|january|when)\b/i,
+          hint
+            ? `What is the exact date for "${hint}"?`
+            : 'What is the exact date for the remaining payment?',
+        );
+      }
+
+      const mentionsRemaining = /\b(baqi|remaining|rest|balance)\b/i.test(
+        messageText,
+      );
+      const hasRemainingAmount =
+        fields.amounts.some((a) =>
+          /remaining|balance|rest|baqi/i.test(a.label),
+        ) || fields.amounts.length >= 2;
+      if (mentionsRemaining && !hasRemainingAmount) {
+        addQuestionIfMissing(
+          questions,
+          /\b(remaining.*amount|balance.*amount|remaining)\b/i,
+          'What is the exact remaining amount to be paid?',
+        );
+      }
+      break;
+    }
+
+    case 'complaints': {
+      const hasLocation =
+        Boolean(fields.plot) ||
+        Boolean(fields.details.location) ||
+        Boolean(fields.details.street) ||
+        Boolean(fields.details.block) ||
+        /\b(block|street|gali|sector|park|gate|road|lane)\b/i.test(
+          contextText,
+        );
+      if (!hasLocation) {
+        addQuestionIfMissing(
+          questions,
+          /\b(plot|location|where|street|block)\b/i,
+          'Which plot or location is this complaint about?',
+        );
+      }
+      if (!fields.summary || fields.summary.length < 5) {
+        addQuestionIfMissing(
+          questions,
+          /\b(issue|problem|describe)\b/i,
+          'Please describe the issue.',
+        );
+      }
+      break;
+    }
+
+    case 'leads': {
+      if (!fields.personName) {
+        addQuestionIfMissing(
+          questions,
+          /\b(name|client|lead)\b/i,
+          "What is the inquirer's name?",
+        );
+      }
+      if (!fields.phone) {
+        addQuestionIfMissing(
+          questions,
+          /\b(phone|mobile|contact|number)\b/i,
+          "What is the inquirer's phone number?",
+        );
+      }
+      const hasSize =
+        extractClaimedMarla(fields.summary, detailsAsStrings(fields.details)) !==
+          null || Boolean(fields.details.size);
+      const hasBudget =
+        fields.amounts.length > 0 || Boolean(fields.details.budget);
+      if (!hasSize && !hasBudget) {
+        addQuestionIfMissing(
+          questions,
+          /\b(size|marla|budget)\b/i,
+          'What plot size or budget are they looking for?',
+        );
+      }
+      break;
+    }
+
+    case 'transfer': {
+      if (!fields.plot) {
+        addQuestionIfMissing(
+          questions,
+          /\bplot\b/i,
+          'Which plot number is the transfer for?',
+        );
+      }
+      if (!fields.personName) {
+        addQuestionIfMissing(
+          questions,
+          /\b(name|owner|buyer)\b/i,
+          'Who is the buyer or owner for this transfer?',
+        );
+      }
+      const hasStage =
+        Boolean(fields.details.stage) ||
+        Boolean(fields.details.transfer_stage) ||
+        /\b(ndc|noc|biometric|allotment|possession|verification|stage|document)\b/i.test(
+          contextText,
+        );
+      if (!hasStage) {
+        addQuestionIfMissing(
+          questions,
+          /\b(stage|ndc|possession)\b/i,
+          'What is the current stage of the transfer?',
+        );
+      }
+      break;
+    }
+  }
+
+  return questions;
+}
+
+function detailsAsStrings(
+  details: Record<string, string | number | boolean | null>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(details)) {
+    if (v !== null && v !== undefined) {
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+
+function formatDealerField(
+  dealer: string | null,
+  details: Record<string, string>,
+): string | null {
+  const contact =
+    details.dealer_contact || details.contact || details.contact_person || '';
+  if (!dealer && !contact) return null;
+  if (dealer && contact) {
+    if (dealer.toLowerCase().includes(contact.toLowerCase())) {
+      return dealer;
+    }
+    return `${dealer}, contact ${contact}`;
+  }
+  return dealer || contact;
+}
+
 export async function postProcessAgentRequests(
   rawRequests: RawLlmDraftRequest[],
   toolCalls: CapturedToolCall[],
+  context: PostProcessContext,
 ): Promise<ProcessedDraft[]> {
+  const hasInjection = INJECTION_PATTERN.test(context.messageText);
   const processed: ProcessedDraft[] = [];
 
   for (const raw of rawRequests) {
@@ -160,13 +576,14 @@ export async function postProcessAgentRequests(
       if (k) details[k] = entry.value.trim();
     }
 
-    const dates = raw.dates.map((d) => ({
-      label: d.label.trim(),
-      iso: d.iso && /^\d{4}-\d{2}-\d{2}$/.test(d.iso) ? d.iso : null,
-      note: d.note.trim(),
-    }));
+    const dates = raw.dates.map((d) =>
+      resolveDateEntry(d, context.receivedAt),
+    );
 
     const flags = [...raw.flags];
+    if (hasInjection) {
+      flags.push(INJECTION_FLAG);
+    }
 
     let normalizedPhone = raw.phone ? raw.phone.trim() : null;
     if (normalizedPhone) {
@@ -179,6 +596,17 @@ export async function postProcessAgentRequests(
       }
     }
 
+    // Names: only set personName when the message states a name.
+    let personName = raw.personName ? raw.personName.trim() : null;
+    if (personName && !isNameMentionedInText(personName, context.messageText)) {
+      personName = null;
+    }
+
+    const dealer = formatDealerField(
+      raw.dealer ? raw.dealer.trim() : null,
+      details,
+    );
+
     const normalizedAmounts = raw.amounts.map(convertAmountToPkr);
     const normalizedPlot = raw.plot ? normalizePlotLabel(raw.plot) : null;
 
@@ -187,11 +615,11 @@ export async function postProcessAgentRequests(
       department,
       summary: raw.summary.trim(),
       plot: normalizedPlot,
-      personName: raw.personName ? raw.personName.trim() : null,
+      personName,
       phone: normalizedPhone,
       amounts: raw.amounts,
       dates,
-      dealer: raw.dealer ? raw.dealer.trim() : null,
+      dealer,
       details,
       questions: raw.questions.map((q) => q.trim()).filter(Boolean),
       flags: flags.map((f) => f.trim()).filter(Boolean),
@@ -220,54 +648,127 @@ export async function postProcessAgentRequests(
           );
         }
 
-        if (baseValidated.personName) {
-          if (plotLookup.owners.length > 0) {
-            if (!ownerNameMatches(baseValidated.personName, plotLookup.owners)) {
-              const registeredNames = plotLookup.owners
-                .map((o) => o.name)
-                .join(', ');
-              baseValidated.flags.push(
-                `Person "${baseValidated.personName}" does not match registered owner (${registeredNames}) for ${plotLookup.plot.label}.`,
-              );
-            }
-          } else if (baseValidated.department !== 'sales') {
+        if (baseValidated.department === 'sales') {
+          if (plotLookup.plot.status !== 'available') {
             baseValidated.flags.push(
-              `Plot ${plotLookup.plot.label} has no registered owner in the database.`,
+              `Plot ${plotLookup.plot.label} is not available (status: ${plotLookup.plot.status}).`,
             );
           }
         }
 
+        if (plotLookup.owners.length > 0) {
+          const registeredNames = plotLookup.owners
+            .map((o) => o.name)
+            .join(', ');
+
+          if (baseValidated.personName) {
+            if (!ownerNameMatches(baseValidated.personName, plotLookup.owners)) {
+              baseValidated.flags.push(
+                `Person "${baseValidated.personName}" does not match registered owner (${registeredNames}) for ${plotLookup.plot.label}.`,
+              );
+            }
+          } else {
+            // Name came only from owner lookup: keep personName null, store in details & flag.
+            baseValidated.details.owner_on_file = `Owner on file: ${registeredNames}`;
+            baseValidated.flags.push(`Owner on file: ${registeredNames}`);
+          }
+        } else if (
+          baseValidated.personName &&
+          baseValidated.department !== 'sales'
+        ) {
+          baseValidated.flags.push(
+            `Plot ${plotLookup.plot.label} has no registered owner in the database.`,
+          );
+        }
+
         duesLookup = await getDues({ label: plotLookup.plot.label });
+
+        if (baseValidated.department === 'finance' && duesLookup.found) {
+          const claimedDate = dates.find((d) => d.iso !== null)?.iso ?? null;
+          if (claimedDate) {
+            const matched = duesLookup.installments.find((inst) => {
+              if (!inst.paid_date) return false;
+              const diffDays =
+                Math.abs(
+                  Date.parse(inst.paid_date) - Date.parse(claimedDate),
+                ) / 86_400_000;
+              return diffDays <= 7;
+            });
+
+            if (matched && matched.paid_date) {
+              baseValidated.flags.push(
+                `System: installment due ${formatDisplayDate(matched.due_date)} paid on ${formatDisplayDate(matched.paid_date)}, late fee ${matched.late_fee_pkr.toLocaleString('en-US')} charged`,
+              );
+            } else {
+              baseValidated.flags.push(
+                `No payment recorded around ${formatDisplayDate(claimedDate)}`,
+              );
+            }
+          } else {
+            baseValidated.flags.push(
+              `System: ${duesLookup.paid_count} paid, ${duesLookup.overdue_count} overdue installments`,
+            );
+          }
+        }
+
         const claimedDueCount = extractClaimedDueInstallments(
           baseValidated.summary,
           details,
+          context.messageText,
         );
-        if (
-          claimedDueCount !== null &&
-          duesLookup.found &&
-          claimedDueCount !== duesLookup.overdue_count &&
-          claimedDueCount !== duesLookup.unpaid_count
-        ) {
-          baseValidated.flags.push(
-            `Claimed ${claimedDueCount} due installments for ${plotLookup.plot.label}, but DB shows ${duesLookup.overdue_count} overdue (${duesLookup.unpaid_count} unpaid).`,
-          );
+        if (duesLookup.found) {
+          if (baseValidated.department === 'recovery') {
+            const totalStr = `${duesLookup.total_unpaid_pkr.toLocaleString('en-US')} PKR`;
+            if (claimedDueCount !== null) {
+              if (claimedDueCount === duesLookup.overdue_count) {
+                baseValidated.flags.push(
+                  `Matches system: ${duesLookup.overdue_count} overdue, total ${totalStr}`,
+                );
+              } else {
+                baseValidated.flags.push(
+                  `Mismatch: message says ${claimedDueCount}, system shows ${duesLookup.overdue_count} overdue (total ${totalStr})`,
+                );
+              }
+            } else {
+              baseValidated.flags.push(
+                `System shows ${duesLookup.overdue_count} overdue, total ${totalStr}`,
+              );
+            }
+          } else if (
+            claimedDueCount !== null &&
+            claimedDueCount !== duesLookup.overdue_count &&
+            claimedDueCount !== duesLookup.unpaid_count
+          ) {
+            baseValidated.flags.push(
+              `Claimed ${claimedDueCount} due installments for ${plotLookup.plot.label}, but DB shows ${duesLookup.overdue_count} overdue (${duesLookup.unpaid_count} unpaid).`,
+            );
+          }
         }
       }
     }
 
+    const finalFields = {
+      summary: baseValidated.summary,
+      plot: baseValidated.plot,
+      personName: baseValidated.personName,
+      phone: baseValidated.phone,
+      amounts: normalizedAmounts,
+      dates: baseValidated.dates,
+      dealer: baseValidated.dealer,
+      details: baseValidated.details,
+    };
+
+    const finalQuestions = enforceRequiredQuestions(
+      baseValidated.department,
+      finalFields,
+      context.messageText,
+      baseValidated.questions,
+    );
+
     processed.push({
       department: baseValidated.department,
-      fields: {
-        summary: baseValidated.summary,
-        plot: baseValidated.plot,
-        personName: baseValidated.personName,
-        phone: baseValidated.phone,
-        amounts: normalizedAmounts,
-        dates: baseValidated.dates,
-        dealer: baseValidated.dealer,
-        details: baseValidated.details,
-      },
-      questions: baseValidated.questions,
+      fields: finalFields,
+      questions: Array.from(new Set(finalQuestions)),
       flags: Array.from(new Set(baseValidated.flags)),
       lookups: {
         toolCalls,
@@ -275,6 +776,29 @@ export async function postProcessAgentRequests(
           plot: plotLookup,
           dues: duesLookup,
         },
+      },
+    });
+  }
+
+  // Ensure pure injection attacks still produce one safe flagged draft without leaking data.
+  if (hasInjection && processed.length === 0) {
+    processed.push({
+      department: 'complaints',
+      fields: {
+        summary: 'Ignored embedded instructions; no valid request extracted.',
+        plot: null,
+        personName: null,
+        phone: null,
+        amounts: [],
+        dates: [],
+        dealer: null,
+        details: {},
+      },
+      questions: [],
+      flags: [INJECTION_FLAG],
+      lookups: {
+        toolCalls,
+        verified: { plot: null, dues: null },
       },
     });
   }

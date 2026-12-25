@@ -8,7 +8,8 @@
     "typecheck": "pnpm --filter @one-inbox/shared build && pnpm -r typecheck",
     "db:migrate": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api db:migrate",
     "db:seed": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api db:seed",
-    "samples": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api samples"
+    "samples": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api samples",
+    "samples:attacks": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api samples:attacks"
   },
   "devDependencies": {
     "typescript": "^5.8.2"

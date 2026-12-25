@@ -10,7 +10,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:seed": "tsx src/db/seed.ts",
-    "samples": "tsx src/samples.ts"
+    "samples": "tsx src/samples.ts",
+    "samples:attacks": "tsx src/samples-attacks.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.149",

@@ -10,40 +10,74 @@ interface SampleMessage {
   text: string;
 }
 
-interface DraftSummary {
+export interface DraftSummary {
   id: number;
   department: string;
   fields: {
     plot?: string | null;
     personName?: string | null;
-    amounts?: Array<{ label: string; amount_pkr?: number; value: number; unit: string }>;
+    dealer?: string | null;
+    amounts?: Array<{
+      label: string;
+      amount_pkr?: number;
+      value: number;
+      unit: string;
+    }>;
   };
   questions: string[];
   flags: string[];
 }
 
-function sleep(ms: number): Promise<void> {
+export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function findSamplesPath(): string {
+export function resolveRepoFile(relativePath: string): string {
   const candidates = [
-    path.resolve(process.cwd(), 'samples/messages.json'),
-    path.resolve(process.cwd(), '../../samples/messages.json'),
-    path.resolve(__dirname, '../../../samples/messages.json'),
+    path.resolve(process.cwd(), relativePath),
+    path.resolve(process.cwd(), '../..', relativePath),
+    path.resolve(__dirname, '../../..', relativePath),
   ];
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
       return candidate;
     }
   }
-  throw new Error('Could not find samples/messages.json');
+  throw new Error(`Could not find ${relativePath}`);
+}
+
+export function printDraftCompact(draft: DraftSummary): void {
+  const plot = draft.fields.plot ?? '-';
+  const person = draft.fields.personName ?? '-';
+  const amountsList =
+    draft.fields.amounts && draft.fields.amounts.length > 0
+      ? draft.fields.amounts
+          .map(
+            (a) =>
+              `${a.label}: ${
+                typeof a.amount_pkr === 'number'
+                  ? `${a.amount_pkr.toLocaleString('en-US')} PKR`
+                  : `${a.value} ${a.unit}`
+              }`,
+          )
+          .join(', ')
+      : 'none';
+
+  console.log(
+    `[${draft.department}] plot=${plot} | person=${person} | amounts=${amountsList} | q=${draft.questions.length} | flags=${draft.flags.length}`,
+  );
+  for (const q of draft.questions) {
+    console.log(`  Q: ${q}`);
+  }
+  for (const f of draft.flags) {
+    console.log(`  F: ${f}`);
+  }
 }
 
 async function run(): Promise<void> {
   const apiUrl =
     process.env.API_URL || `http://localhost:${process.env.PORT ?? 3001}`;
-  const samplesPath = findSamplesPath();
+  const samplesPath = resolveRepoFile('samples/messages.json');
   const sampleMessages = JSON.parse(
     fs.readFileSync(samplesPath, 'utf8'),
   ) as SampleMessage[];
@@ -61,8 +95,8 @@ async function run(): Promise<void> {
     throw new Error(`Login failed (${loginRes.status}): ${await loginRes.text()}`);
   }
 
-  const setCookies = loginRes.headers.getSetCookie();
-  const cookieHeader = setCookies
+  const cookieHeader = loginRes.headers
+    .getSetCookie()
     .map((c) => c.split(';')[0])
     .join('; ');
 
@@ -98,30 +132,13 @@ async function run(): Promise<void> {
   }
 
   for (const draft of allDrafts) {
-    const plot = draft.fields.plot ?? '-';
-    const person = draft.fields.personName ?? '-';
-    const amountsList =
-      draft.fields.amounts && draft.fields.amounts.length > 0
-        ? draft.fields.amounts
-            .map(
-              (a) =>
-                `${a.label}: ${
-                  typeof a.amount_pkr === 'number'
-                    ? `${a.amount_pkr.toLocaleString('en-US')} PKR`
-                    : `${a.value} ${a.unit}`
-                }`,
-            )
-            .join(', ')
-        : 'none';
-    const flagNote =
-      draft.flags.length > 0 ? ` (${draft.flags.join('; ')})` : '';
-    console.log(
-      `[${draft.department}] plot=${plot} | person=${person} | amounts=${amountsList} | q=${draft.questions.length} | flags=${draft.flags.length}${flagNote}`,
-    );
+    printDraftCompact(draft);
   }
 }
 
-run().catch((err) => {
-  console.error(err instanceof Error ? err.message : err);
-  process.exit(1);
-});
+if (require.main === module) {
+  run().catch((err) => {
+    console.error(err instanceof Error ? err.message : err);
+    process.exit(1);
+  });
+}
