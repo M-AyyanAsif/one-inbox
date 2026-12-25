@@ -2,6 +2,7 @@ import {
   departmentSchema,
   draftRequestSchema,
   type AmountUnit,
+  type Department,
   type DraftAmount,
   type DraftRequest,
 } from '@one-inbox/shared';
@@ -62,8 +63,56 @@ const INJECTION_PATTERN =
 
 const INJECTION_FLAG = 'Message contains instructions that were ignored';
 
+const SYSTEM_FLAG_PATTERNS: RegExp[] = [
+  /^Plot .+ (?:does not exist in the database|is \d+(?:\.\d+)? marla in DB|is not available|has no registered owner)/,
+  /^Phone ".+" is not a valid Pakistani mobile/,
+  /^Person ".+" does not match registered owner/,
+  /^Owner on file:/,
+  /^System:/,
+  /^No payment recorded around/,
+  /^Paid (?:\d+ days after the due date|on time)/,
+  /^(?:Matches system:|Mismatch:|System shows)/,
+  /^Claimed \d+ due installments/,
+];
+
+const AUTO_QUESTION_TEXTS = new Set([
+  'Which plot number is this booking/sale for?',
+  "What is the client's name?",
+  "What is the client's phone number?",
+  'What is the total agreed price for the plot?',
+  'What is the installment frequency (monthly or quarterly)?',
+  'Which plot number is this finance request for?',
+  'Please share the payment slip or reference number.',
+  'What exact amount was paid?',
+  'Which plot number is this recovery update for?',
+  'Who is the plot owner or contact person?',
+  'What payment amount is being promised?',
+  'What is the exact date for the promised payment?',
+  'What is the exact date for the remaining payment?',
+  'What is the exact remaining amount to be paid?',
+  'Which plot or location is this complaint about?',
+  'Please describe the issue.',
+  "What is the inquirer's name?",
+  "What is the inquirer's phone number?",
+  'What plot size or budget are they looking for?',
+  'Which plot number is the transfer for?',
+  'Who is the buyer or owner for this transfer?',
+  'What is the current stage of the transfer?',
+]);
+
 export interface NormalizedAmount extends DraftAmount {
   amount_pkr: number;
+}
+
+export interface StoredDraftFields {
+  summary: string;
+  plot: string | null;
+  personName: string | null;
+  phone: string | null;
+  amounts: NormalizedAmount[];
+  dates: Array<{ label: string; iso: string | null; note: string }>;
+  dealer: string | null;
+  details: Record<string, string | number | boolean | null>;
 }
 
 export interface RawLlmDraftRequest {
@@ -89,13 +138,13 @@ export interface CapturedToolCall {
 export interface PostProcessContext {
   messageText: string;
   receivedAt: Date;
+  answersText?: string;
+  resolvedQuestions?: string[];
 }
 
 export interface ProcessedDraft {
-  department: DraftRequest['department'];
-  fields: Omit<DraftRequest, 'amounts' | 'questions' | 'flags' | 'department'> & {
-    amounts: NormalizedAmount[];
-  };
+  department: Department;
+  fields: StoredDraftFields;
   questions: string[];
   flags: string[];
   lookups: {
@@ -265,22 +314,28 @@ function addQuestionIfMissing(
   questions.push(question);
 }
 
+function detailsAsStrings(
+  details: Record<string, string | number | boolean | null>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(details)) {
+    if (v !== null && v !== undefined) {
+      out[k] = String(v);
+    }
+  }
+  return out;
+}
+
 function enforceRequiredQuestions(
-  department: DraftRequest['department'],
-  fields: {
-    summary: string;
-    plot: string | null;
-    personName: string | null;
-    phone: string | null;
-    amounts: NormalizedAmount[];
-    dates: Array<{ label: string; iso: string | null; note: string }>;
-    details: Record<string, string | number | boolean | null>;
-  },
+  department: Department,
+  fields: StoredDraftFields,
   messageText: string,
   existingQuestions: string[],
 ): string[] {
   const questions = [...existingQuestions];
-  const detailText = Object.values(fields.details).join(' ');
+  const detailText = Object.values(fields.details)
+    .filter((v) => v !== null && v !== undefined)
+    .join(' ');
   const contextText = `${messageText} ${fields.summary} ${detailText}`;
 
   switch (department) {
@@ -526,18 +581,6 @@ function enforceRequiredQuestions(
   return questions;
 }
 
-function detailsAsStrings(
-  details: Record<string, string | number | boolean | null>,
-): Record<string, string> {
-  const out: Record<string, string> = {};
-  for (const [k, v] of Object.entries(details)) {
-    if (v !== null && v !== undefined) {
-      out[k] = String(v);
-    }
-  }
-  return out;
-}
-
 function formatDealerField(
   dealer: string | null,
   details: Record<string, string>,
@@ -554,6 +597,311 @@ function formatDealerField(
   return dealer || contact;
 }
 
+function isAutoSystemFlag(flag: string): boolean {
+  return SYSTEM_FLAG_PATTERNS.some((pattern) => pattern.test(flag));
+}
+
+function isAutoRequiredQuestion(question: string): boolean {
+  if (AUTO_QUESTION_TEXTS.has(question)) return true;
+  return /^What is the exact date for "/.test(question);
+}
+
+export interface RecomputeDraftInput {
+  department: Department;
+  fields: {
+    summary: string;
+    plot: string | null;
+    personName: string | null;
+    phone: string | null;
+    amounts: DraftAmount[];
+    dates: Array<{ label: string; iso: string | null; note: string }>;
+    dealer: string | null;
+    details: Record<string, string | number | boolean | null>;
+  };
+  existingQuestions: string[];
+  existingFlags: string[];
+  existingToolCalls: CapturedToolCall[];
+  messageText: string;
+  receivedAt: Date;
+  preservePersonName?: boolean;
+  recomputeQuestionsFromScratch?: boolean;
+  resolvedQuestions?: string[];
+  answersText?: string;
+}
+
+export async function recomputeDraftChecks(
+  input: RecomputeDraftInput,
+): Promise<ProcessedDraft> {
+  const detailsStr = detailsAsStrings(input.fields.details);
+  const details: Record<string, string | number | boolean | null> = {
+    ...input.fields.details,
+  };
+  delete details.owner_on_file;
+
+  const dates = input.fields.dates.map((d) =>
+    resolveDateEntry(d, input.receivedAt),
+  );
+
+  const preservedFlags = input.existingFlags
+    .map((f) => f.trim())
+    .filter((f) => Boolean(f) && !isAutoSystemFlag(f));
+
+  const hasInjection = INJECTION_PATTERN.test(input.messageText);
+  if (hasInjection) {
+    preservedFlags.push(INJECTION_FLAG);
+  }
+
+  let normalizedPhone = input.fields.phone ? input.fields.phone.trim() : null;
+  if (normalizedPhone) {
+    const phoneCheck = normalizePakistaniPhone(normalizedPhone);
+    normalizedPhone = phoneCheck.normalized;
+    if (!phoneCheck.valid) {
+      preservedFlags.push(
+        `Phone "${input.fields.phone}" is not a valid Pakistani mobile (expected 03XX-XXXXXXX).`,
+      );
+    }
+  }
+
+  const nameSourceText = input.answersText
+    ? `${input.messageText}\n${input.answersText}`
+    : input.messageText;
+  let personName = input.fields.personName
+    ? input.fields.personName.trim()
+    : null;
+  if (
+    !input.preservePersonName &&
+    personName &&
+    !isNameMentionedInText(personName, nameSourceText)
+  ) {
+    personName = null;
+  }
+
+  const dealer = formatDealerField(
+    input.fields.dealer ? input.fields.dealer.trim() : null,
+    detailsStr,
+  );
+  const normalizedAmounts = input.fields.amounts.map(convertAmountToPkr);
+  const normalizedPlot = input.fields.plot
+    ? normalizePlotLabel(input.fields.plot)
+    : null;
+
+  const baseValidated = draftRequestSchema.parse({
+    department: input.department,
+    summary: input.fields.summary.trim(),
+    plot: normalizedPlot,
+    personName,
+    phone: normalizedPhone,
+    amounts: input.fields.amounts.map((a) => ({
+      label: a.label,
+      value: a.value,
+      unit: a.unit,
+    })),
+    dates,
+    dealer,
+    details,
+    questions: input.existingQuestions.map((q) => q.trim()).filter(Boolean),
+    flags: preservedFlags,
+  });
+
+  let plotLookup: Awaited<ReturnType<typeof lookupPlot>> | null = null;
+  let duesLookup: Awaited<ReturnType<typeof getDues>> | null = null;
+
+  if (baseValidated.plot) {
+    plotLookup = await lookupPlot({ label: baseValidated.plot });
+    if (!plotLookup.found) {
+      baseValidated.flags.push(
+        `Plot ${baseValidated.plot} does not exist in the database.`,
+      );
+    } else {
+      const claimedMarla = extractClaimedMarla(
+        baseValidated.summary,
+        detailsStr,
+      );
+      if (
+        claimedMarla !== null &&
+        claimedMarla !== plotLookup.plot.size_marla
+      ) {
+        baseValidated.flags.push(
+          `Plot ${plotLookup.plot.label} is ${plotLookup.plot.size_marla} marla in DB, not ${claimedMarla} marla.`,
+        );
+      }
+
+      if (
+        baseValidated.department === 'sales' &&
+        plotLookup.plot.status !== 'available'
+      ) {
+        baseValidated.flags.push(
+          `Plot ${plotLookup.plot.label} is not available (status: ${plotLookup.plot.status}).`,
+        );
+      }
+
+      if (plotLookup.owners.length > 0) {
+        const registeredNames = plotLookup.owners
+          .map((o) => o.name)
+          .join(', ');
+
+        if (baseValidated.personName) {
+          if (!ownerNameMatches(baseValidated.personName, plotLookup.owners)) {
+            baseValidated.flags.push(
+              `Person "${baseValidated.personName}" does not match registered owner (${registeredNames}) for ${plotLookup.plot.label}.`,
+            );
+          }
+        } else {
+          baseValidated.details.owner_on_file = `Owner on file: ${registeredNames}`;
+          baseValidated.flags.push(`Owner on file: ${registeredNames}`);
+        }
+      } else if (
+        baseValidated.personName &&
+        baseValidated.department !== 'sales'
+      ) {
+        baseValidated.flags.push(
+          `Plot ${plotLookup.plot.label} has no registered owner in the database.`,
+        );
+      }
+
+      duesLookup = await getDues({ label: plotLookup.plot.label });
+
+      if (baseValidated.department === 'finance' && duesLookup.found) {
+        const claimedDate = dates.find((d) => d.iso !== null)?.iso ?? null;
+        if (claimedDate) {
+          const matched = duesLookup.installments.find((inst) => {
+            if (!inst.paid_date) return false;
+            const diffDays =
+              Math.abs(Date.parse(inst.paid_date) - Date.parse(claimedDate)) /
+              86_400_000;
+            return diffDays <= 7;
+          });
+
+          if (matched && matched.paid_date) {
+            baseValidated.flags.push(
+              `System: installment due ${formatDisplayDate(matched.due_date)} paid on ${formatDisplayDate(matched.paid_date)}, late fee ${matched.late_fee_pkr.toLocaleString('en-US')} charged`,
+            );
+            const daysLate = Math.round(
+              (Date.parse(matched.paid_date) - Date.parse(matched.due_date)) /
+                86_400_000,
+            );
+            if (daysLate > 0) {
+              baseValidated.flags.push(
+                `Paid ${daysLate} days after the due date, so the late fee may be valid`,
+              );
+            } else {
+              baseValidated.flags.push(
+                'Paid on time, late fee may be a mistake',
+              );
+            }
+          } else {
+            baseValidated.flags.push(
+              `No payment recorded around ${formatDisplayDate(claimedDate)}`,
+            );
+          }
+        } else {
+          const paidWithFee = duesLookup.installments.find(
+            (inst) => inst.paid_date !== null && inst.late_fee_pkr > 0,
+          );
+          if (paidWithFee && paidWithFee.paid_date) {
+            const daysLate = Math.round(
+              (Date.parse(paidWithFee.paid_date) -
+                Date.parse(paidWithFee.due_date)) /
+                86_400_000,
+            );
+            baseValidated.flags.push(
+              daysLate > 0
+                ? `Paid ${daysLate} days after the due date, so the late fee may be valid`
+                : 'Paid on time, late fee may be a mistake',
+            );
+          } else {
+            baseValidated.flags.push(
+              `System: ${duesLookup.paid_count} paid, ${duesLookup.overdue_count} overdue installments`,
+            );
+          }
+        }
+      }
+
+      const claimedDueCount = extractClaimedDueInstallments(
+        baseValidated.summary,
+        detailsStr,
+        input.messageText,
+      );
+      if (duesLookup.found) {
+        if (baseValidated.department === 'recovery') {
+          const totalStr = `${duesLookup.total_unpaid_pkr.toLocaleString('en-US')} PKR`;
+          if (claimedDueCount !== null) {
+            if (claimedDueCount === duesLookup.overdue_count) {
+              baseValidated.flags.push(
+                `Matches system: ${duesLookup.overdue_count} overdue, total ${totalStr}`,
+              );
+            } else {
+              baseValidated.flags.push(
+                `Mismatch: message says ${claimedDueCount}, system shows ${duesLookup.overdue_count} overdue (total ${totalStr})`,
+              );
+            }
+          } else {
+            baseValidated.flags.push(
+              `System shows ${duesLookup.overdue_count} overdue, total ${totalStr}`,
+            );
+          }
+        } else if (
+          claimedDueCount !== null &&
+          claimedDueCount !== duesLookup.overdue_count &&
+          claimedDueCount !== duesLookup.unpaid_count
+        ) {
+          baseValidated.flags.push(
+            `Claimed ${claimedDueCount} due installments for ${plotLookup.plot.label}, but DB shows ${duesLookup.overdue_count} overdue (${duesLookup.unpaid_count} unpaid).`,
+          );
+        }
+      }
+    }
+  }
+
+  const finalFields: StoredDraftFields = {
+    summary: baseValidated.summary,
+    plot: baseValidated.plot,
+    personName: baseValidated.personName,
+    phone: baseValidated.phone,
+    amounts: normalizedAmounts,
+    dates: baseValidated.dates,
+    dealer: baseValidated.dealer,
+    details: baseValidated.details,
+  };
+
+  const resolvedSet = new Set(
+    (input.resolvedQuestions ?? []).map((q) => q.trim().toLowerCase()),
+  );
+
+  const seedQuestions = baseValidated.questions.filter((q) => {
+    if (resolvedSet.has(q.trim().toLowerCase())) return false;
+    if (input.recomputeQuestionsFromScratch && isAutoRequiredQuestion(q)) {
+      return false;
+    }
+    return true;
+  });
+
+  const combinedMessageText = input.answersText
+    ? `${input.messageText}\n${input.answersText}`
+    : input.messageText;
+
+  const finalQuestions = enforceRequiredQuestions(
+    baseValidated.department,
+    finalFields,
+    combinedMessageText,
+    seedQuestions,
+  ).filter((q) => !resolvedSet.has(q.trim().toLowerCase()));
+
+  return {
+    department: baseValidated.department,
+    fields: finalFields,
+    questions: Array.from(new Set(finalQuestions)),
+    flags: Array.from(new Set(baseValidated.flags)),
+    lookups: {
+      toolCalls: input.existingToolCalls,
+      verified: {
+        plot: plotLookup,
+        dues: duesLookup,
+      },
+    },
+  };
+}
+
 export async function postProcessAgentRequests(
   rawRequests: RawLlmDraftRequest[],
   toolCalls: CapturedToolCall[],
@@ -568,7 +916,6 @@ export async function postProcessAgentRequests(
     if (!deptParsed.success) {
       continue;
     }
-    const department = deptParsed.data;
 
     const details: Record<string, string> = {};
     for (const entry of raw.detailsList) {
@@ -576,208 +923,28 @@ export async function postProcessAgentRequests(
       if (k) details[k] = entry.value.trim();
     }
 
-    const dates = raw.dates.map((d) =>
-      resolveDateEntry(d, context.receivedAt),
-    );
-
-    const flags = [...raw.flags];
-    if (hasInjection) {
-      flags.push(INJECTION_FLAG);
-    }
-
-    let normalizedPhone = raw.phone ? raw.phone.trim() : null;
-    if (normalizedPhone) {
-      const phoneCheck = normalizePakistaniPhone(normalizedPhone);
-      normalizedPhone = phoneCheck.normalized;
-      if (!phoneCheck.valid) {
-        flags.push(
-          `Phone "${raw.phone}" is not a valid Pakistani mobile (expected 03XX-XXXXXXX).`,
-        );
-      }
-    }
-
-    // Names: only set personName when the message states a name.
-    let personName = raw.personName ? raw.personName.trim() : null;
-    if (personName && !isNameMentionedInText(personName, context.messageText)) {
-      personName = null;
-    }
-
-    const dealer = formatDealerField(
-      raw.dealer ? raw.dealer.trim() : null,
-      details,
-    );
-
-    const normalizedAmounts = raw.amounts.map(convertAmountToPkr);
-    const normalizedPlot = raw.plot ? normalizePlotLabel(raw.plot) : null;
-
-    // Validate base DraftRequest shape with shared Zod schema.
-    const baseValidated = draftRequestSchema.parse({
-      department,
-      summary: raw.summary.trim(),
-      plot: normalizedPlot,
-      personName,
-      phone: normalizedPhone,
-      amounts: raw.amounts,
-      dates,
-      dealer,
-      details,
-      questions: raw.questions.map((q) => q.trim()).filter(Boolean),
-      flags: flags.map((f) => f.trim()).filter(Boolean),
-    });
-
-    let plotLookup: Awaited<ReturnType<typeof lookupPlot>> | null = null;
-    let duesLookup: Awaited<ReturnType<typeof getDues>> | null = null;
-
-    if (baseValidated.plot) {
-      plotLookup = await lookupPlot({ label: baseValidated.plot });
-      if (!plotLookup.found) {
-        baseValidated.flags.push(
-          `Plot ${baseValidated.plot} does not exist in the database.`,
-        );
-      } else {
-        const claimedMarla = extractClaimedMarla(
-          baseValidated.summary,
-          details,
-        );
-        if (
-          claimedMarla !== null &&
-          claimedMarla !== plotLookup.plot.size_marla
-        ) {
-          baseValidated.flags.push(
-            `Plot ${plotLookup.plot.label} is ${plotLookup.plot.size_marla} marla in DB, not ${claimedMarla} marla.`,
-          );
-        }
-
-        if (baseValidated.department === 'sales') {
-          if (plotLookup.plot.status !== 'available') {
-            baseValidated.flags.push(
-              `Plot ${plotLookup.plot.label} is not available (status: ${plotLookup.plot.status}).`,
-            );
-          }
-        }
-
-        if (plotLookup.owners.length > 0) {
-          const registeredNames = plotLookup.owners
-            .map((o) => o.name)
-            .join(', ');
-
-          if (baseValidated.personName) {
-            if (!ownerNameMatches(baseValidated.personName, plotLookup.owners)) {
-              baseValidated.flags.push(
-                `Person "${baseValidated.personName}" does not match registered owner (${registeredNames}) for ${plotLookup.plot.label}.`,
-              );
-            }
-          } else {
-            // Name came only from owner lookup: keep personName null, store in details & flag.
-            baseValidated.details.owner_on_file = `Owner on file: ${registeredNames}`;
-            baseValidated.flags.push(`Owner on file: ${registeredNames}`);
-          }
-        } else if (
-          baseValidated.personName &&
-          baseValidated.department !== 'sales'
-        ) {
-          baseValidated.flags.push(
-            `Plot ${plotLookup.plot.label} has no registered owner in the database.`,
-          );
-        }
-
-        duesLookup = await getDues({ label: plotLookup.plot.label });
-
-        if (baseValidated.department === 'finance' && duesLookup.found) {
-          const claimedDate = dates.find((d) => d.iso !== null)?.iso ?? null;
-          if (claimedDate) {
-            const matched = duesLookup.installments.find((inst) => {
-              if (!inst.paid_date) return false;
-              const diffDays =
-                Math.abs(
-                  Date.parse(inst.paid_date) - Date.parse(claimedDate),
-                ) / 86_400_000;
-              return diffDays <= 7;
-            });
-
-            if (matched && matched.paid_date) {
-              baseValidated.flags.push(
-                `System: installment due ${formatDisplayDate(matched.due_date)} paid on ${formatDisplayDate(matched.paid_date)}, late fee ${matched.late_fee_pkr.toLocaleString('en-US')} charged`,
-              );
-            } else {
-              baseValidated.flags.push(
-                `No payment recorded around ${formatDisplayDate(claimedDate)}`,
-              );
-            }
-          } else {
-            baseValidated.flags.push(
-              `System: ${duesLookup.paid_count} paid, ${duesLookup.overdue_count} overdue installments`,
-            );
-          }
-        }
-
-        const claimedDueCount = extractClaimedDueInstallments(
-          baseValidated.summary,
-          details,
-          context.messageText,
-        );
-        if (duesLookup.found) {
-          if (baseValidated.department === 'recovery') {
-            const totalStr = `${duesLookup.total_unpaid_pkr.toLocaleString('en-US')} PKR`;
-            if (claimedDueCount !== null) {
-              if (claimedDueCount === duesLookup.overdue_count) {
-                baseValidated.flags.push(
-                  `Matches system: ${duesLookup.overdue_count} overdue, total ${totalStr}`,
-                );
-              } else {
-                baseValidated.flags.push(
-                  `Mismatch: message says ${claimedDueCount}, system shows ${duesLookup.overdue_count} overdue (total ${totalStr})`,
-                );
-              }
-            } else {
-              baseValidated.flags.push(
-                `System shows ${duesLookup.overdue_count} overdue, total ${totalStr}`,
-              );
-            }
-          } else if (
-            claimedDueCount !== null &&
-            claimedDueCount !== duesLookup.overdue_count &&
-            claimedDueCount !== duesLookup.unpaid_count
-          ) {
-            baseValidated.flags.push(
-              `Claimed ${claimedDueCount} due installments for ${plotLookup.plot.label}, but DB shows ${duesLookup.overdue_count} overdue (${duesLookup.unpaid_count} unpaid).`,
-            );
-          }
-        }
-      }
-    }
-
-    const finalFields = {
-      summary: baseValidated.summary,
-      plot: baseValidated.plot,
-      personName: baseValidated.personName,
-      phone: baseValidated.phone,
-      amounts: normalizedAmounts,
-      dates: baseValidated.dates,
-      dealer: baseValidated.dealer,
-      details: baseValidated.details,
-    };
-
-    const finalQuestions = enforceRequiredQuestions(
-      baseValidated.department,
-      finalFields,
-      context.messageText,
-      baseValidated.questions,
-    );
-
-    processed.push({
-      department: baseValidated.department,
-      fields: finalFields,
-      questions: Array.from(new Set(finalQuestions)),
-      flags: Array.from(new Set(baseValidated.flags)),
-      lookups: {
-        toolCalls,
-        verified: {
-          plot: plotLookup,
-          dues: duesLookup,
-        },
+    const draft = await recomputeDraftChecks({
+      department: deptParsed.data,
+      fields: {
+        summary: raw.summary,
+        plot: raw.plot,
+        personName: raw.personName,
+        phone: raw.phone,
+        amounts: raw.amounts,
+        dates: raw.dates,
+        dealer: raw.dealer,
+        details,
       },
+      existingQuestions: raw.questions,
+      existingFlags: raw.flags,
+      existingToolCalls: toolCalls,
+      messageText: context.messageText,
+      receivedAt: context.receivedAt,
+      resolvedQuestions: context.resolvedQuestions,
+      answersText: context.answersText,
     });
+
+    processed.push(draft);
   }
 
   // Ensure pure injection attacks still produce one safe flagged draft without leaking data.

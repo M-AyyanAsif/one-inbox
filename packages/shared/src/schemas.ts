@@ -109,4 +109,66 @@ export const createInboxMessageSchema = z.object({
 });
 export type CreateInboxMessage = z.infer<typeof createInboxMessageSchema>;
 
+export const patchDraftFieldsSchema = z
+  .object({
+    summary: z.string().trim().min(1),
+    plot: z.string().trim().min(1).nullable(),
+    personName: z.string().trim().min(1).nullable(),
+    phone: z.string().trim().min(1).nullable(),
+    amounts: z.array(draftAmountSchema),
+    dates: z.array(
+      z.object({
+        label: z.string(),
+        iso: z
+          .string()
+          .regex(/^\d{4}-\d{2}-\d{2}$/)
+          .nullable(),
+        note: z.string(),
+      }),
+    ),
+    dealer: z.string().trim().min(1).nullable(),
+    details: z.record(
+      z.string(),
+      z.union([z.string(), z.number(), z.boolean(), z.null()]),
+    ),
+  })
+  .partial()
+  .refine((obj) => Object.keys(obj).length > 0, {
+    message: 'At least one field must be provided',
+  });
+
+export const patchDraftSchema = z.object({
+  fields: patchDraftFieldsSchema,
+});
+export type PatchDraft = z.infer<typeof patchDraftSchema>;
+
+export const answerDraftSchema = z.object({
+  answers: z
+    .array(
+      z.object({
+        question: z.string().trim().min(1),
+        answer: z.string().trim().min(1),
+      }),
+    )
+    .min(1),
+});
+export type AnswerDraft = z.infer<typeof answerDraftSchema>;
+
+export const approveDraftSchema = z.object({
+  note: z.string().trim().min(1).optional(),
+  force: z.boolean().optional(),
+});
+export type ApproveDraft = z.infer<typeof approveDraftSchema>;
+
+export const rejectDraftSchema = z.object({
+  reason: z.string().trim().min(1),
+});
+export type RejectDraft = z.infer<typeof rejectDraftSchema>;
+
+export const reassignDraftSchema = z.object({
+  department: departmentSchema,
+});
+export type ReassignDraft = z.infer<typeof reassignDraftSchema>;
+
+
 

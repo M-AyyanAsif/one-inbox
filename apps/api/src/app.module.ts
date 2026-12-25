@@ -5,9 +5,10 @@ import { AuthGuard } from './auth/auth.guard';
 import { AuthModule } from './auth/auth.module';
 import { HealthController } from './health/health.controller';
 import { InboxModule } from './inbox/inbox.module';
+import { RecordsModule } from './records/records.module';
 
 @Module({
-  imports: [AuthModule, InboxModule],
+  imports: [AuthModule, InboxModule, RecordsModule],
   controllers: [HealthController],
   providers: [
     {

@@ -99,6 +99,8 @@ export interface AnalyzeMessageInput {
   text: string;
   sender: string;
   receivedAt: Date;
+  answers?: Array<{ question: string; answer: string }>;
+  targetDepartment?: string;
 }
 
 @Injectable()
@@ -165,6 +167,15 @@ export class AgentService {
     };
 
     const receivedDateIso = input.receivedAt.toISOString().slice(0, 10);
+    const answersBlock =
+      input.answers && input.answers.length > 0
+        ? [
+            '',
+            `Follow-up answers provided for ${input.targetDepartment ?? 'this'} draft (update the fields accordingly and do not re-ask answered questions):`,
+            ...input.answers.map((a) => `Q: ${a.question}\nA: ${a.answer}`),
+          ].join('\n')
+        : '';
+
     const prompt = [
       `Received date: ${receivedDateIso} (${input.receivedAt.toISOString()})`,
       `Channel: ${input.channel}`,
@@ -172,7 +183,15 @@ export class AgentService {
       `<MESSAGE_DATA>`,
       input.text,
       `</MESSAGE_DATA>`,
-    ].join('\n');
+      answersBlock,
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const answersText = input.answers
+      ? input.answers.map((a) => `${a.question} ${a.answer}`).join('\n')
+      : undefined;
+    const resolvedQuestions = input.answers?.map((a) => a.question);
 
     const maxAttempts = 4;
     let lastError: unknown;
@@ -197,6 +216,8 @@ export class AgentService {
           {
             messageText: input.text,
             receivedAt: input.receivedAt,
+            answersText,
+            resolvedQuestions,
           },
         );
       } catch (err) {
