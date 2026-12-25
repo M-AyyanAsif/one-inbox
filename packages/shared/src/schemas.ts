@@ -53,3 +53,60 @@ export const authUserSchema = z.object({
 });
 export type AuthUser = z.infer<typeof authUserSchema>;
 
+export const amountUnitSchema = z.enum([
+  'lac',
+  'lakh',
+  'crore',
+  'thousand',
+  'pkr',
+]);
+export type AmountUnit = z.infer<typeof amountUnitSchema>;
+
+export const draftAmountSchema = z.object({
+  label: z.string(),
+  value: z.number(),
+  unit: amountUnitSchema,
+});
+export type DraftAmount = z.infer<typeof draftAmountSchema>;
+
+export const draftDateSchema = z.object({
+  label: z.string(),
+  iso: z
+    .string()
+    .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .nullable(),
+  note: z.string(),
+});
+export type DraftDate = z.infer<typeof draftDateSchema>;
+
+export const draftRequestSchema = z.object({
+  department: departmentSchema,
+  summary: z.string(),
+  plot: z.string().nullable(),
+  personName: z.string().nullable(),
+  phone: z.string().nullable(),
+  amounts: z.array(draftAmountSchema),
+  dates: z.array(draftDateSchema),
+  dealer: z.string().nullable(),
+  details: z.record(
+    z.string(),
+    z.union([z.string(), z.number(), z.boolean(), z.null()]),
+  ),
+  questions: z.array(z.string()),
+  flags: z.array(z.string()),
+});
+export type DraftRequest = z.infer<typeof draftRequestSchema>;
+
+export const agentOutputSchema = z.object({
+  requests: z.array(draftRequestSchema),
+});
+export type AgentOutput = z.infer<typeof agentOutputSchema>;
+
+export const createInboxMessageSchema = z.object({
+  channel: messageChannelSchema,
+  text: z.string().trim().min(1),
+  sender: z.string().trim().min(1).optional(),
+});
+export type CreateInboxMessage = z.infer<typeof createInboxMessageSchema>;
+
+
