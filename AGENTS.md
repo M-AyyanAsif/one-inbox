@@ -23,3 +23,9 @@ Stack: pnpm workspace, TypeScript strict, Node 22, Next.js (apps/web), NestJS (a
 - Validate every input and output with Zod. Check department permission in the API, not only the UI.
 - UI needs loading, empty and error states.
 - Use fake demo data only.
+## Token rules
+- Be terse. Do not restate the task or explain what you will do. No long summaries.
+- Read only the files you need. Search with grep, do not open whole directories.
+- Edit existing code, do not rewrite files. Batch related edits in one pass.
+- Run typecheck once at the end, not after every edit. Do not run the AI or pnpm build unless asked.
+- Final reply: max 5 lines (changed files, verify commands, issues).
