@@ -37,18 +37,41 @@ function isWakeupRetryableError(err: unknown): boolean {
   );
 }
 
-const rawConnect = pool.connect.bind(pool) as () => Promise<PoolClient>;
-pool.connect = (async (): Promise<PoolClient> => {
-  try {
-    return await rawConnect();
-  } catch (err) {
+type ConnectCallback = (
+  err: Error | undefined,
+  client: PoolClient | undefined,
+  done: (release?: unknown) => void,
+) => void;
+
+const rawConnect = pool.connect.bind(pool) as {
+  (): Promise<PoolClient>;
+  (cb: ConnectCallback): void;
+};
+
+pool.connect = function connectWithWakeupRetry(
+  callback?: ConnectCallback,
+): Promise<PoolClient> | void {
+  if (typeof callback === 'function') {
+    rawConnect((err, client, done) => {
+      if (!err || !isWakeupRetryableError(err)) {
+        callback(err, client, done);
+        return;
+      }
+      setTimeout(() => {
+        rawConnect(callback);
+      }, 1500);
+    });
+    return;
+  }
+
+  return rawConnect().catch(async (err) => {
     if (!isWakeupRetryableError(err)) {
       throw err;
     }
     await new Promise((resolve) => setTimeout(resolve, 1500));
     return rawConnect();
-  }
-}) as typeof pool.connect;
+  });
+} as typeof pool.connect;
 
 export const db = drizzle(pool, { schema });
 
