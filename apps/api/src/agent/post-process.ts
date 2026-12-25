@@ -6,7 +6,7 @@ import {
   type DraftAmount,
   type DraftRequest,
 } from '@one-inbox/shared';
-import { getDues, lookupPlot, normalizePlotLabel } from '../tools';
+import { findDealer, getDues, lookupPlot, normalizePlotLabel } from '../tools';
 
 const UNIT_MULTIPLIERS: Record<AmountUnit, number> = {
   lac: 100_000,
@@ -152,6 +152,7 @@ export interface ProcessedDraft {
     verified: {
       plot: Awaited<ReturnType<typeof lookupPlot>> | null;
       dues: Awaited<ReturnType<typeof getDues>> | null;
+      dealer: Awaited<ReturnType<typeof findDealer>> | null;
     };
   };
 }
@@ -705,6 +706,14 @@ export async function recomputeDraftChecks(
 
   let plotLookup: Awaited<ReturnType<typeof lookupPlot>> | null = null;
   let duesLookup: Awaited<ReturnType<typeof getDues>> | null = null;
+  let dealerLookup: Awaited<ReturnType<typeof findDealer>> | null = null;
+
+  if (baseValidated.dealer) {
+    const dealerQuery = baseValidated.dealer.split(',')[0]?.trim();
+    if (dealerQuery) {
+      dealerLookup = await findDealer({ name: dealerQuery });
+    }
+  }
 
   if (baseValidated.plot) {
     plotLookup = await lookupPlot({ label: baseValidated.plot });
@@ -897,6 +906,7 @@ export async function recomputeDraftChecks(
       verified: {
         plot: plotLookup,
         dues: duesLookup,
+        dealer: dealerLookup,
       },
     },
   };
@@ -965,7 +975,7 @@ export async function postProcessAgentRequests(
       flags: [INJECTION_FLAG],
       lookups: {
         toolCalls,
-        verified: { plot: null, dues: null },
+        verified: { plot: null, dues: null, dealer: null },
       },
     });
   }

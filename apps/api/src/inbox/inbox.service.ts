@@ -15,7 +15,7 @@ import type {
   ReassignDraft,
   RejectDraft,
 } from '@one-inbox/shared';
-import { desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { AgentService } from '../agent/agent.service';
 import {
   recomputeDraftChecks,
@@ -248,7 +248,44 @@ export class InboxService {
     }
 
     assertDepartmentAccess(user, row.draft.department);
-    return row;
+
+    const siblingDrafts = await db
+      .select({
+        id: drafts.id,
+        department: drafts.department,
+        status: drafts.status,
+      })
+      .from(drafts)
+      .where(
+        and(
+          eq(drafts.message_id, row.draft.message_id),
+          ne(drafts.id, row.draft.id),
+        ),
+      );
+
+    const [approvedRecord] = await db
+      .select({ id: records.id })
+      .from(records)
+      .where(eq(records.draft_id, row.draft.id))
+      .limit(1);
+
+    const lookupsObj =
+      row.draft.lookups && typeof row.draft.lookups === 'object'
+        ? (row.draft.lookups as Record<string, unknown>)
+        : {};
+    const resolvedQuestions = Array.isArray(lookupsObj.resolvedQuestions)
+      ? (lookupsObj.resolvedQuestions as Array<{
+          question: string;
+          answer: string;
+        }>)
+      : [];
+
+    return {
+      ...row,
+      other_drafts: siblingDrafts,
+      resolved_questions: resolvedQuestions,
+      record_id: approvedRecord?.id ?? null,
+    };
   }
 
   async patchDraft(id: number, body: PatchDraft, user: AuthUser) {
@@ -259,9 +296,7 @@ export class InboxService {
     const patch = body.fields;
 
     const mergedDetails =
-      patch.details !== undefined
-        ? { ...existingFields.details, ...patch.details }
-        : existingFields.details;
+      patch.details !== undefined ? patch.details : existingFields.details;
 
     const amountsForCheck: DraftAmount[] = (
       patch.amounts ?? existingFields.amounts
@@ -299,6 +334,24 @@ export class InboxService {
     const newStatus =
       recomputed.questions.length > 0 ? 'needs_answer' : 'pending';
 
+    const existingLookups =
+      draft.lookups && typeof draft.lookups === 'object'
+        ? (draft.lookups as Record<string, unknown>)
+        : {};
+    const existingResolved = Array.isArray(existingLookups.resolvedQuestions)
+      ? (existingLookups.resolvedQuestions as Array<{
+          question: string;
+          answer: string;
+        }>)
+      : [];
+    const updatedLookups = {
+      ...existingLookups,
+      ...recomputed.lookups,
+      ...(existingResolved.length > 0
+        ? { resolvedQuestions: existingResolved }
+        : {}),
+    };
+
     return db.transaction(async (tx) => {
       const [updated] = await tx
         .update(drafts)
@@ -306,7 +359,7 @@ export class InboxService {
           fields: recomputed.fields as unknown as Record<string, unknown>,
           questions: recomputed.questions,
           flags: recomputed.flags,
-          lookups: recomputed.lookups as unknown as Record<string, unknown>,
+          lookups: updatedLookups as unknown as Record<string, unknown>,
           status: newStatus,
         })
         .where(eq(drafts.id, id))
@@ -346,6 +399,36 @@ export class InboxService {
       throw new ConflictException('Agent returned no draft update for answers');
     }
 
+    const previousLookups =
+      draft.lookups && typeof draft.lookups === 'object'
+        ? (draft.lookups as Record<string, unknown>)
+        : {};
+    const previousResolved = Array.isArray(previousLookups.resolvedQuestions)
+      ? (previousLookups.resolvedQuestions as Array<{
+          question: string;
+          answer: string;
+        }>)
+      : [];
+    const resolvedQuestions = [
+      ...previousResolved.filter(
+        (prev) =>
+          !body.answers.some(
+            (ans) =>
+              ans.question.trim().toLowerCase() ===
+              prev.question.trim().toLowerCase(),
+          ),
+      ),
+      ...body.answers.map((ans) => ({
+        question: ans.question.trim(),
+        answer: ans.answer.trim(),
+      })),
+    ];
+
+    const mergedLookups = {
+      ...matched.lookups,
+      resolvedQuestions,
+    };
+
     const newStatus =
       matched.questions.length > 0 ? 'needs_answer' : 'pending';
 
@@ -356,7 +439,7 @@ export class InboxService {
           fields: matched.fields as unknown as Record<string, unknown>,
           questions: matched.questions,
           flags: matched.flags,
-          lookups: matched.lookups as unknown as Record<string, unknown>,
+          lookups: mergedLookups as unknown as Record<string, unknown>,
           status: newStatus,
         })
         .where(eq(drafts.id, id))
@@ -524,6 +607,21 @@ export class InboxService {
     const newStatus =
       recomputed.questions.length > 0 ? 'needs_answer' : 'pending';
 
+    const existingLookups =
+      draft.lookups && typeof draft.lookups === 'object'
+        ? (draft.lookups as Record<string, unknown>)
+        : {};
+    const existingResolved = Array.isArray(existingLookups.resolvedQuestions)
+      ? existingLookups.resolvedQuestions
+      : [];
+    const updatedLookups = {
+      ...existingLookups,
+      ...recomputed.lookups,
+      ...(existingResolved.length > 0
+        ? { resolvedQuestions: existingResolved }
+        : {}),
+    };
+
     return db.transaction(async (tx) => {
       const [updatedDraft] = await tx
         .update(drafts)
@@ -532,7 +630,7 @@ export class InboxService {
           fields: recomputed.fields as unknown as Record<string, unknown>,
           questions: recomputed.questions,
           flags: recomputed.flags,
-          lookups: recomputed.lookups as unknown as Record<string, unknown>,
+          lookups: updatedLookups as unknown as Record<string, unknown>,
           status: newStatus,
         })
         .where(eq(drafts.id, id))

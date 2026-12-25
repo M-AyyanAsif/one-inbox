@@ -3,7 +3,13 @@
 import { DEPARTMENT_LABELS, type AuthUser } from '@one-inbox/shared';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import {
+  apiFetch,
+  DRAFTS_UPDATED_EVENT,
+  UnauthorizedError,
+  type DraftRecordItem,
+} from '../lib/api';
 
 interface AppShellProps {
   user: AuthUser;
@@ -21,16 +27,47 @@ export function AppShell({ user, children }: AppShellProps) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [logoutError, setLogoutError] = useState<string | null>(null);
+  const [openDraftCount, setOpenDraftCount] = useState<number | null>(null);
 
   const departmentLabel = user.department
     ? DEPARTMENT_LABELS[user.department]
     : 'All Departments (Admin)';
 
+  const loadDraftBadgeCount = useCallback(async () => {
+    try {
+      const drafts = await apiFetch<DraftRecordItem[]>('/inbox/drafts');
+      const count = drafts.filter(
+        (d) => d.status === 'pending' || d.status === 'needs_answer',
+      ).length;
+      setOpenDraftCount(count);
+    } catch (err) {
+      if (err instanceof UnauthorizedError) {
+        router.replace('/login');
+        router.refresh();
+      }
+    }
+  }, [router]);
+
+  useEffect(() => {
+    void loadDraftBadgeCount();
+
+    const handleUpdated = () => {
+      void loadDraftBadgeCount();
+    };
+    window.addEventListener(DRAFTS_UPDATED_EVENT, handleUpdated);
+    return () => {
+      window.removeEventListener(DRAFTS_UPDATED_EVENT, handleUpdated);
+    };
+  }, [loadDraftBadgeCount, pathname]);
+
   async function handleLogout() {
     setLoggingOut(true);
     setLogoutError(null);
     try {
-      const response = await fetch('/api/auth/logout', { method: 'POST' });
+      const response = await fetch('/api/auth/logout', {
+        method: 'POST',
+        credentials: 'include',
+      });
       if (!response.ok && response.status !== 401) {
         setLogoutError('Logout failed. Please try again.');
         return;
@@ -48,7 +85,9 @@ export function AppShell({ user, children }: AppShellProps) {
     <div className="flex h-full flex-col justify-between">
       <div>
         <div className="border-b border-slate-200 px-4 py-4">
-          <p className="text-base font-semibold text-slate-900">One Inbox</p>
+          <p className="text-lg font-bold tracking-tight text-[#0B1F4B]">
+            One Inbox
+          </p>
           <p className="text-xs text-slate-500">Housing Society Workspace</p>
         </div>
 
@@ -56,18 +95,33 @@ export function AppShell({ user, children }: AppShellProps) {
           {NAV_ITEMS.map((item) => {
             const active =
               pathname === item.href || pathname.startsWith(`${item.href}/`);
+            const showInboxBadge =
+              item.href === '/inbox' &&
+              openDraftCount !== null &&
+              openDraftCount > 0;
             return (
               <Link
                 key={item.href}
                 href={item.href}
                 onClick={() => setMenuOpen(false)}
-                className={`block rounded-lg px-3 py-2 text-sm font-medium transition ${
+                className={`flex items-center justify-between rounded-lg px-3 py-2 text-sm font-medium transition ${
                   active
-                    ? 'bg-slate-900 text-white'
+                    ? 'bg-[#0B1F4B] text-white'
                     : 'text-slate-700 hover:bg-slate-100'
                 }`}
               >
-                {item.label}
+                <span>{item.label}</span>
+                {showInboxBadge && (
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-xs font-semibold ${
+                      active
+                        ? 'bg-white/20 text-white'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {openDraftCount}
+                  </span>
+                )}
               </Link>
             );
           })}
@@ -103,8 +157,13 @@ export function AppShell({ user, children }: AppShellProps) {
       {/* Mobile top bar */}
       <header className="flex items-center justify-between border-b border-slate-200 bg-white px-4 py-3 md:hidden">
         <div>
-          <p className="text-sm font-semibold text-slate-900">One Inbox</p>
-          <p className="text-xs text-slate-500">{user.name}</p>
+          <p className="text-sm font-bold text-[#0B1F4B]">One Inbox</p>
+          <p className="text-xs text-slate-500">
+            {user.name}
+            {openDraftCount !== null && openDraftCount > 0
+              ? ` · ${openDraftCount} open`
+              : ''}
+          </p>
         </div>
         <button
           type="button"
