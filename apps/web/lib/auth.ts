@@ -14,7 +14,10 @@ export async function requireUser(): Promise<AuthUser> {
     redirect('/login');
   }
 
-  const apiUrl = process.env.API_URL ?? 'http://localhost:3001';
+  const apiUrl = (process.env.API_URL ?? 'http://localhost:3001').replace(
+    /\/+$/,
+    '',
+  );
 
   let response: Response;
   try {

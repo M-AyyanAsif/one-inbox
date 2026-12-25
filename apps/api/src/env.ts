@@ -5,7 +5,7 @@ import dotenv from 'dotenv';
 let loaded = false;
 
 /**
- * Loads environment variables from the repository root `.env` (or local `.env`).
+ * Loads `.env` only as fallback values; existing environment variables always take precedence.
  */
 export function loadEnv(): void {
   if (loaded) return;
@@ -20,7 +20,7 @@ export function loadEnv(): void {
 
   for (const envPath of candidates) {
     if (fs.existsSync(envPath)) {
-      dotenv.config({ path: envPath });
+      dotenv.config({ path: envPath, override: false });
       return;
     }
   }

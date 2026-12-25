@@ -2,6 +2,9 @@
   "name": "one-inbox",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "pnpm --filter @one-inbox/shared build && pnpm --parallel --filter @one-inbox/api --filter @one-inbox/web dev",
     "build": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api build && pnpm --filter @one-inbox/web build",
