@@ -17,6 +17,7 @@ import {
   formatDateTime,
   notifyDraftsUpdated,
   UnauthorizedError,
+  type InboxMessageDraftChip,
   type InboxMessageItem,
 } from '../lib/api';
 import { SAMPLE_MESSAGES } from '../lib/samples';
@@ -110,7 +111,9 @@ export function InboxView({ user }: { user: AuthUser }) {
   const [text, setText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [createdCount, setCreatedCount] = useState<number | null>(null);
+  const [createdDrafts, setCreatedDrafts] = useState<
+    InboxMessageDraftChip[] | null
+  >(null);
 
   const [messages, setMessages] = useState<InboxMessageItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -147,7 +150,7 @@ export function InboxView({ user }: { user: AuthUser }) {
   async function handleProcess(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setSubmitError(null);
-    setCreatedCount(null);
+    setCreatedDrafts(null);
 
     const trimmedText = text.trim();
     if (!trimmedText) {
@@ -162,7 +165,7 @@ export function InboxView({ user }: { user: AuthUser }) {
         text: trimmedText,
         ...(sender.trim() ? { sender: sender.trim() } : {}),
       };
-      const result = await apiFetch<{ drafts: Array<{ id: number }> }>(
+      const result = await apiFetch<{ drafts: InboxMessageDraftChip[] }>(
         '/inbox/messages',
         {
           method: 'POST',
@@ -173,7 +176,7 @@ export function InboxView({ user }: { user: AuthUser }) {
 
       setText('');
       setSender('');
-      setCreatedCount(result.drafts.length);
+      setCreatedDrafts(result.drafts);
       notifyDraftsUpdated();
       await fetchMessages();
     } catch (err) {
@@ -306,7 +309,7 @@ export function InboxView({ user }: { user: AuthUser }) {
                   setSender(sample.sender);
                   setText(sample.text);
                   setSubmitError(null);
-                  setCreatedCount(null);
+                  setCreatedDrafts(null);
                 }}
                 className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 transition hover:bg-slate-100 disabled:opacity-50"
               >
@@ -332,10 +335,45 @@ export function InboxView({ user }: { user: AuthUser }) {
             </div>
           )}
 
-          {createdCount !== null && (
-            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">
-              Processed message and created {createdCount}{' '}
-              {createdCount === 1 ? 'draft' : 'drafts'}.
+          {createdDrafts !== null && (
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-900">
+              {createdDrafts.length === 0 ? (
+                <p>Processed message, but no drafts were created.</p>
+              ) : (
+                <ul className="space-y-1.5">
+                  {createdDrafts.map((draft) => {
+                    const deptLabel = DEPARTMENT_LABELS[draft.department];
+                    const canOpen =
+                      user.role === 'admin' ||
+                      user.department === draft.department;
+
+                    return (
+                      <li
+                        key={draft.id}
+                        className="flex flex-wrap items-center justify-between gap-2"
+                      >
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">{deptLabel}</span>
+                          <StatusBadge status={draft.status} />
+                        </div>
+                        {canOpen ? (
+                          <Link
+                            href={`/review/${draft.id}`}
+                            className="text-xs font-semibold text-[#0B1F4B] underline hover:text-[#09193D]"
+                          >
+                            Review draft #{draft.id} →
+                          </Link>
+                        ) : (
+                          <span className="text-xs text-slate-600">
+                            Sent to {deptLabel}. You can&apos;t open it from
+                            this account.
+                          </span>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
           )}
 
