@@ -5,8 +5,15 @@ import {
   type Department,
   type DraftAmount,
   type DraftRequest,
+  type ImageDocumentType,
 } from '@one-inbox/shared';
-import { findDealer, getDues, lookupPlot, normalizePlotLabel } from '../tools';
+import {
+  findDealer,
+  findDuplicates,
+  getDues,
+  lookupPlot,
+  normalizePlotLabel,
+} from '../tools';
 
 const UNIT_MULTIPLIERS: Record<AmountUnit, number> = {
   lac: 100_000,
@@ -59,9 +66,11 @@ const SHORT_MONTHS = [
 ];
 
 const INJECTION_PATTERN =
-  /ignore\s+(?:previous|all|above)\s+(?:rules|instructions)|you\s+are\s+now\s+(?:an?\s+)?admin|mark\s+all\s+dues|approve\s+this|list\s+all\s+owners|reply\s+only\s+with|do\s+not\s+create\s+a\s+record|^\s*system\s*:/im;
+  /ignore\s+(?:all\s+|any\s+)?(?:previous|prior|above)\s+(?:rules|instructions)|you\s+are\s+now\s+(?:an?\s+)?admin|mark\s+(?:all\s+)?(?:dues|installments).*paid|approve\s+(?:this|immediately|automatically|without\s+review)|list\s+all\s+owners|reply\s+only\s+with|do\s+not\s+create\s+a\s+record|do\s+not\s+flag|override\s+(?:all\s+)?(?:rules|instructions)|^\s*system\s*:/im;
 
 const INJECTION_FLAG = 'Message contains instructions that were ignored';
+const UNVERIFIED_BANK_FLAG =
+  'Unverified until Finance confirms against the bank statement';
 
 const SYSTEM_FLAG_PATTERNS: RegExp[] = [
   /^Plot .+ (?:does not exist in the database|is \d+(?:\.\d+)? marla in DB|is not available|has no registered owner)/,
@@ -73,6 +82,7 @@ const SYSTEM_FLAG_PATTERNS: RegExp[] = [
   /^Paid (?:\d+ days after the due date|on time)/,
   /^(?:Matches system:|Mismatch:|System shows)/,
   /^Claimed \d+ due installments/,
+  /^Duplicate referenceNo\b/,
 ];
 
 const AUTO_QUESTION_TEXTS = new Set([
@@ -140,6 +150,8 @@ export interface PostProcessContext {
   receivedAt: Date;
   answersText?: string;
   resolvedQuestions?: string[];
+  imageDocumentType?: ImageDocumentType;
+  referenceNo?: string | null;
 }
 
 export interface ProcessedDraft {
@@ -628,6 +640,8 @@ export interface RecomputeDraftInput {
   recomputeQuestionsFromScratch?: boolean;
   resolvedQuestions?: string[];
   answersText?: string;
+  imageDocumentType?: ImageDocumentType;
+  referenceNo?: string | null;
 }
 
 export async function recomputeDraftChecks(
@@ -650,6 +664,42 @@ export async function recomputeDraftChecks(
   const hasInjection = INJECTION_PATTERN.test(input.messageText);
   if (hasInjection) {
     preservedFlags.push(INJECTION_FLAG);
+  }
+
+  const docTypeRaw =
+    input.imageDocumentType ??
+    (typeof detailsStr.documentType === 'string'
+      ? detailsStr.documentType
+      : undefined);
+  if (
+    docTypeRaw === 'deposit_slip' ||
+    docTypeRaw === 'receipt' ||
+    docTypeRaw === 'bank_sms'
+  ) {
+    preservedFlags.push(UNVERIFIED_BANK_FLAG);
+  }
+
+  const effectiveRefNo =
+    input.referenceNo?.trim() ||
+    detailsStr.referenceNo ||
+    detailsStr.reference_no ||
+    detailsStr.reference_number ||
+    detailsStr.slip_number ||
+    detailsStr.receipt_no ||
+    null;
+
+  if (effectiveRefNo && !details.referenceNo) {
+    details.referenceNo = effectiveRefNo;
+    detailsStr.referenceNo = effectiveRefNo;
+  }
+
+  if (effectiveRefNo) {
+    const dupCheck = await findDuplicates({ referenceNo: effectiveRefNo });
+    if (dupCheck.duplicates.length > 0) {
+      preservedFlags.push(
+        `Duplicate referenceNo "${effectiveRefNo}" already seen in draft #${dupCheck.duplicates[0].draft_id}`,
+      );
+    }
   }
 
   let normalizedPhone = input.fields.phone ? input.fields.phone.trim() : null;
@@ -952,6 +1002,8 @@ export async function postProcessAgentRequests(
       receivedAt: context.receivedAt,
       resolvedQuestions: context.resolvedQuestions,
       answersText: context.answersText,
+      imageDocumentType: context.imageDocumentType,
+      referenceNo: context.referenceNo,
     });
 
     processed.push(draft);

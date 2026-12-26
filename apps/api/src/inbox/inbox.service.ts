@@ -1,19 +1,22 @@
 import {
+  BadRequestException,
   ConflictException,
   ForbiddenException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import type {
-  AnswerDraft,
-  ApproveDraft,
-  AuthUser,
-  CreateInboxMessage,
-  DraftAmount,
-  PatchDraft,
-  ReassignDraft,
-  RejectDraft,
+import {
+  imageExtractionSchema,
+  type AnswerDraft,
+  type ApproveDraft,
+  type AuthUser,
+  type CreateInboxMessage,
+  type DraftAmount,
+  type ImageExtraction,
+  type PatchDraft,
+  type ReassignDraft,
+  type RejectDraft,
 } from '@one-inbox/shared';
 import { and, desc, eq, inArray, ne } from 'drizzle-orm';
 import { AgentService } from '../agent/agent.service';
@@ -24,6 +27,7 @@ import {
 } from '../agent/post-process';
 import { db } from '../db';
 import { audit_log, drafts, messages, records } from '../db/schema';
+import { detectMediaTypeFromBytes, MAX_MEDIA_BYTES } from './media-type';
 
 function assertDepartmentAccess(
   user: AuthUser,
@@ -141,6 +145,335 @@ export class InboxService {
         status: updatedMessage.status,
       },
       drafts: insertedDrafts,
+    };
+  }
+
+  private buildImageAnalysisText(
+    caption: string | null,
+    extracted: ImageExtraction,
+  ): string {
+    const lines = [
+      caption ? `Caption: ${caption}` : null,
+      `Document type: ${extracted.documentType}`,
+      extracted.plotOrAccount
+        ? `Plot or account: ${extracted.plotOrAccount}`
+        : null,
+      extracted.amount !== null ? `Amount: ${extracted.amount} PKR` : null,
+      extracted.date ? `Date: ${extracted.date}` : null,
+      extracted.bank ? `Bank: ${extracted.bank}` : null,
+      extracted.referenceNo ? `Reference No: ${extracted.referenceNo}` : null,
+      extracted.depositorName
+        ? `Depositor Name: ${extracted.depositorName}`
+        : null,
+      extracted.text ? `Extracted image text:\n${extracted.text}` : null,
+    ].filter(Boolean);
+
+    return lines.join('\n');
+  }
+
+  private async runMediaPipeline(
+    messageRow: typeof messages.$inferSelect,
+    mediaBuffer: Buffer,
+    mimeType: string,
+  ) {
+    let transcriptText = messageRow.transcript;
+    let analysisText = '';
+    let imageExtraction: ImageExtraction | null = null;
+
+    if (messageRow.channel === 'voice') {
+      if (!transcriptText) {
+        transcriptText = await this.agentService.transcribeAudio(
+          mediaBuffer,
+          mimeType,
+        );
+        await db
+          .update(messages)
+          .set({ transcript: transcriptText })
+          .where(eq(messages.id, messageRow.id));
+      }
+      analysisText = messageRow.text
+        ? `${messageRow.text}\n\nTranscript:\n${transcriptText}`
+        : transcriptText;
+    } else if (messageRow.channel === 'image') {
+      if (transcriptText) {
+        try {
+          imageExtraction = imageExtractionSchema.parse(
+            JSON.parse(transcriptText),
+          );
+        } catch {
+          imageExtraction = null;
+        }
+      }
+      if (!imageExtraction) {
+        imageExtraction = await this.agentService.extractImage(
+          mediaBuffer,
+          mimeType,
+        );
+        transcriptText = JSON.stringify(imageExtraction);
+        await db
+          .update(messages)
+          .set({ transcript: transcriptText })
+          .where(eq(messages.id, messageRow.id));
+      }
+      analysisText = this.buildImageAnalysisText(
+        messageRow.text,
+        imageExtraction,
+      );
+    } else {
+      throw new BadRequestException(
+        `Unsupported media channel: ${messageRow.channel}`,
+      );
+    }
+
+    const processed = await this.agentService.analyzeMessage({
+      channel: messageRow.channel,
+      text: analysisText,
+      sender: messageRow.sender,
+      receivedAt: messageRow.received_at,
+      imageDocumentType: imageExtraction?.documentType,
+      referenceNo: imageExtraction?.referenceNo ?? null,
+    });
+
+    const insertedDrafts =
+      processed.length > 0
+        ? await db
+            .insert(drafts)
+            .values(
+              processed.map((item) => ({
+                message_id: messageRow.id,
+                department: item.department,
+                fields: item.fields as unknown as Record<string, unknown>,
+                questions: item.questions,
+                flags: item.flags,
+                lookups: item.lookups as unknown as Record<string, unknown>,
+                status:
+                  item.questions.length > 0
+                    ? ('needs_answer' as const)
+                    : ('pending' as const),
+              })),
+            )
+            .returning()
+        : [];
+
+    const [updatedMessage] = await db
+      .update(messages)
+      .set({ status: 'processed', error: null })
+      .where(eq(messages.id, messageRow.id))
+      .returning();
+
+    return {
+      message: {
+        id: updatedMessage.id,
+        channel: updatedMessage.channel,
+        text: updatedMessage.text,
+        media_type: updatedMessage.media_type,
+        transcript: updatedMessage.transcript,
+        sender: updatedMessage.sender,
+        received_at: updatedMessage.received_at,
+        status: updatedMessage.status,
+      },
+      drafts: insertedDrafts,
+    };
+  }
+
+  async createMediaMessageAndDrafts(
+    file:
+      | { buffer: Buffer; mimetype: string; originalname: string; size: number }
+      | undefined,
+    body: { sender?: string; caption?: string },
+    user: AuthUser,
+  ) {
+    if (!file || !file.buffer) {
+      throw new BadRequestException('A file upload is required');
+    }
+    if (file.buffer.length > MAX_MEDIA_BYTES) {
+      throw new BadRequestException('File exceeds maximum size of 4 MB');
+    }
+
+    const detected = detectMediaTypeFromBytes(file.buffer);
+    const sender = body.sender?.trim() || user.email;
+    const caption = body.caption?.trim() || null;
+
+    const [insertedMessage] = await db
+      .insert(messages)
+      .values({
+        channel: detected.channel,
+        text: caption,
+        media: file.buffer,
+        media_type: detected.mimeType,
+        sender,
+        status: 'processing',
+        error: null,
+      })
+      .returning();
+
+    try {
+      return await this.runMediaPipeline(
+        insertedMessage,
+        file.buffer,
+        detected.mimeType,
+      );
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error ? err.message : 'Media processing failed';
+      await db
+        .update(messages)
+        .set({ status: 'processing_failed', error: errorMessage })
+        .where(eq(messages.id, insertedMessage.id));
+      throw err;
+    }
+  }
+
+  async retryMessage(id: number, user: AuthUser) {
+    const [messageRow] = await db
+      .select()
+      .from(messages)
+      .where(eq(messages.id, id))
+      .limit(1);
+
+    if (!messageRow) {
+      throw new NotFoundException('Message not found');
+    }
+
+    const existingDrafts = await db
+      .select({ id: drafts.id, department: drafts.department })
+      .from(drafts)
+      .where(eq(drafts.message_id, id));
+
+    if (user.role !== 'admin' && existingDrafts.length > 0) {
+      const hasAccess = existingDrafts.some(
+        (d) => d.department === user.department,
+      );
+      if (!hasAccess) {
+        throw new ForbiddenException('Department access denied');
+      }
+    }
+
+    if (existingDrafts.length > 0 || messageRow.status === 'processed') {
+      throw new ConflictException('Message has already been processed');
+    }
+
+    if (
+      messageRow.status !== 'processing_failed' &&
+      messageRow.status !== 'failed'
+    ) {
+      throw new ConflictException(
+        `Message cannot be retried while status is "${messageRow.status}"`,
+      );
+    }
+
+    await db
+      .update(messages)
+      .set({ status: 'processing', error: null })
+      .where(eq(messages.id, id));
+
+    try {
+      if (messageRow.channel === 'voice' || messageRow.channel === 'image') {
+        if (!messageRow.media || !messageRow.media_type) {
+          throw new BadRequestException('Message has no stored media to retry');
+        }
+        return await this.runMediaPipeline(
+          messageRow,
+          messageRow.media,
+          messageRow.media_type,
+        );
+      }
+
+      const processed = await this.agentService.analyzeMessage({
+        channel: messageRow.channel,
+        text: messageRow.text ?? '',
+        sender: messageRow.sender,
+        receivedAt: messageRow.received_at,
+      });
+
+      const insertedDrafts =
+        processed.length > 0
+          ? await db
+              .insert(drafts)
+              .values(
+                processed.map((item) => ({
+                  message_id: messageRow.id,
+                  department: item.department,
+                  fields: item.fields as unknown as Record<string, unknown>,
+                  questions: item.questions,
+                  flags: item.flags,
+                  lookups: item.lookups as unknown as Record<string, unknown>,
+                  status:
+                    item.questions.length > 0
+                      ? ('needs_answer' as const)
+                      : ('pending' as const),
+                })),
+              )
+              .returning()
+          : [];
+
+      const [updatedMessage] = await db
+        .update(messages)
+        .set({ status: 'processed', error: null })
+        .where(eq(messages.id, messageRow.id))
+        .returning();
+
+      return {
+        message: {
+          id: updatedMessage.id,
+          channel: updatedMessage.channel,
+          text: updatedMessage.text,
+          sender: updatedMessage.sender,
+          received_at: updatedMessage.received_at,
+          status: updatedMessage.status,
+        },
+        drafts: insertedDrafts,
+      };
+    } catch (err) {
+      const errorMessage =
+        err instanceof Error ? err.message : 'Retry processing failed';
+      await db
+        .update(messages)
+        .set({ status: 'processing_failed', error: errorMessage })
+        .where(eq(messages.id, id));
+      throw err;
+    }
+  }
+
+  async getMessageMedia(
+    id: number,
+    user: AuthUser,
+  ): Promise<{ buffer: Buffer; mimeType: string }> {
+    const [messageRow] = await db
+      .select({
+        id: messages.id,
+        media: messages.media,
+        media_type: messages.media_type,
+      })
+      .from(messages)
+      .where(eq(messages.id, id))
+      .limit(1);
+
+    if (!messageRow) {
+      throw new NotFoundException('Message not found');
+    }
+
+    if (user.role !== 'admin') {
+      const messageDrafts = await db
+        .select({ department: drafts.department })
+        .from(drafts)
+        .where(eq(drafts.message_id, id));
+
+      const hasDepartmentAccess =
+        Boolean(user.department) &&
+        messageDrafts.some((d) => d.department === user.department);
+      if (!hasDepartmentAccess) {
+        throw new ForbiddenException('Department access denied');
+      }
+    }
+
+    if (!messageRow.media || !messageRow.media_type) {
+      throw new NotFoundException('Message has no attached media');
+    }
+
+    return {
+      buffer: messageRow.media,
+      mimeType: messageRow.media_type,
     };
   }
 

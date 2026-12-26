@@ -40,6 +40,11 @@ export const getDuesInputSchema = z.object({
 export const findDuplicatesInputSchema = z.object({
   phone: z.string().trim().optional().describe('Phone number to check'),
   plot: z.string().trim().optional().describe('Plot label to check'),
+  referenceNo: z
+    .string()
+    .trim()
+    .optional()
+    .describe('Deposit slip / receipt / bank reference number to check'),
   department: departmentSchema
     .optional()
     .describe('Optional department filter'),
@@ -179,9 +184,12 @@ export async function findDuplicates(
 ) {
   const phoneDigits = input.phone ? normalizePhoneDigits(input.phone) : '';
   const plotLabel = input.plot ? normalizePlotLabel(input.plot) : '';
+  const referenceNo = input.referenceNo
+    ? input.referenceNo.trim().toLowerCase()
+    : '';
   const department: Department | undefined = input.department;
 
-  if (!phoneDigits && !plotLabel) {
+  if (!phoneDigits && !plotLabel && !referenceNo) {
     return { duplicates: [] };
   }
 
@@ -213,20 +221,49 @@ export async function findDuplicates(
           ? normalizePhoneDigits(fields.phone)
           : '';
       const senderPhone = normalizePhoneDigits(row.sender);
+      const details =
+        fields.details &&
+        typeof fields.details === 'object' &&
+        !Array.isArray(fields.details)
+          ? (fields.details as Record<string, unknown>)
+          : {};
+      const draftRef = [
+        details.referenceNo,
+        details.reference_no,
+        details.reference_number,
+        details.slip_number,
+        details.receipt_no,
+      ]
+        .find((v) => typeof v === 'string' && v.trim().length > 0)
+        ?.toString()
+        .trim()
+        .toLowerCase();
 
       const plotMatch = plotLabel ? draftPlot === plotLabel : false;
       const phoneMatch = phoneDigits
         ? draftPhone === phoneDigits || senderPhone === phoneDigits
         : false;
+      const refMatch = referenceNo ? draftRef === referenceNo : false;
 
-      if (plotLabel && phoneDigits) {
-        return plotMatch || phoneMatch;
-      }
-      return plotMatch || phoneMatch;
+      return plotMatch || phoneMatch || refMatch;
     })
     .slice(0, 10)
     .map((row) => {
       const fields = row.fields as Record<string, unknown>;
+      const details =
+        fields.details &&
+        typeof fields.details === 'object' &&
+        !Array.isArray(fields.details)
+          ? (fields.details as Record<string, unknown>)
+          : {};
+      const draftRef =
+        [
+          details.referenceNo,
+          details.reference_no,
+          details.reference_number,
+          details.slip_number,
+          details.receipt_no,
+        ].find((v) => typeof v === 'string' && v.trim().length > 0) ?? null;
       return {
         draft_id: row.draft_id,
         message_id: row.message_id,
@@ -234,6 +271,7 @@ export async function findDuplicates(
         status: row.status,
         plot: typeof fields.plot === 'string' ? fields.plot : null,
         phone: typeof fields.phone === 'string' ? fields.phone : null,
+        referenceNo: typeof draftRef === 'string' ? draftRef : null,
         summary: typeof fields.summary === 'string' ? fields.summary : '',
         created_at: row.created_at.toISOString(),
       };
@@ -281,7 +319,7 @@ export const READ_ONLY_TOOLS = {
   find_duplicates: {
     name: 'find_duplicates',
     description:
-      'Check recent drafts for duplicate requests matching a phone number or plot label, optionally filtered by department.',
+      'Check recent drafts for duplicate requests matching a phone number, plot label, or referenceNo, optionally filtered by department.',
     inputSchema: findDuplicatesInputSchema,
     execute: findDuplicates,
   },

@@ -15,7 +15,8 @@
     "db:reset-demo": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api db:reset-demo",
     "samples": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api samples",
     "samples:attacks": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api samples:attacks",
-    "test:flow": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api test:flow"
+    "test:flow": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api test:flow",
+    "test:media": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api test:media"
   },
   "devDependencies": {
     "typescript": "^5.8.2"

@@ -170,5 +170,25 @@ export const reassignDraftSchema = z.object({
 });
 export type ReassignDraft = z.infer<typeof reassignDraftSchema>;
 
+export const imageDocumentTypeSchema = z.enum([
+  'deposit_slip',
+  'receipt',
+  'bank_sms',
+  'other',
+]);
+export type ImageDocumentType = z.infer<typeof imageDocumentTypeSchema>;
+
+export const imageExtractionSchema = z.object({
+  documentType: imageDocumentTypeSchema,
+  text: z.string().nullable(),
+  amount: z.number().nullable(),
+  date: z.string().nullable(),
+  bank: z.string().nullable(),
+  referenceNo: z.string().nullable(),
+  plotOrAccount: z.string().nullable(),
+  depositorName: z.string().nullable(),
+});
+export type ImageExtraction = z.infer<typeof imageExtractionSchema>;
+
 
 

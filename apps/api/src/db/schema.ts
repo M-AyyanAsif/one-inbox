@@ -97,6 +97,7 @@ export const messages = pgTable('messages', {
     .defaultNow()
     .notNull(),
   status: text('status').notNull().default('received'),
+  error: text('error'),
 });
 
 export const drafts = pgTable('drafts', {
