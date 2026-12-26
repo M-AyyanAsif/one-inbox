@@ -52,6 +52,40 @@ function getFlagStyle(flag: string): string {
   return 'border-slate-200 bg-slate-50 text-slate-800';
 }
 
+function formatExtractedImageText(transcript: string | null): string {
+  if (!transcript) return '(No extracted text)';
+  try {
+    const parsed = JSON.parse(transcript) as {
+      documentType?: string;
+      text?: string | null;
+      amount?: number | null;
+      date?: string | null;
+      bank?: string | null;
+      referenceNo?: string | null;
+      plotOrAccount?: string | null;
+      depositorName?: string | null;
+    };
+    const meta = [
+      parsed.documentType ? `Type: ${parsed.documentType}` : null,
+      parsed.bank ? `Bank: ${parsed.bank}` : null,
+      parsed.referenceNo ? `Ref: ${parsed.referenceNo}` : null,
+      parsed.plotOrAccount ? `Plot/Acct: ${parsed.plotOrAccount}` : null,
+      parsed.depositorName ? `Depositor: ${parsed.depositorName}` : null,
+      typeof parsed.amount === 'number'
+        ? `Amount: ${formatPkr(parsed.amount)}`
+        : null,
+      parsed.date ? `Date: ${parsed.date}` : null,
+    ].filter(Boolean);
+
+    if (parsed.text && meta.length > 0) {
+      return `${parsed.text}\n\n---\n${meta.join('\n')}`;
+    }
+    return parsed.text || meta.join('\n') || transcript;
+  } catch {
+    return transcript;
+  }
+}
+
 export function ReviewView({
   draftId,
 }: {
@@ -450,9 +484,63 @@ export function ReviewView({
               </div>
             </dl>
 
-            <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm whitespace-pre-wrap text-slate-900">
-              {message.text || message.transcript || '(No message text)'}
-            </div>
+            {message.channel === 'voice' && (
+              <div className="mt-4 space-y-3">
+                <audio
+                  controls
+                  src={`/api/inbox/messages/${message.id}/media`}
+                  className="w-full"
+                />
+                {message.text && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+                    <span className="font-semibold text-slate-600">
+                      Caption:
+                    </span>{' '}
+                    {message.text}
+                  </div>
+                )}
+                <div>
+                  <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    Transcript (as heard)
+                  </p>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm whitespace-pre-wrap text-slate-900">
+                    {message.transcript || '(No transcript)'}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {message.channel === 'image' && (
+              <div className="mt-4 space-y-3">
+                <img
+                  src={`/api/inbox/messages/${message.id}/media`}
+                  alt={`Attachment for message #${message.id}`}
+                  className="max-h-80 w-full rounded-lg border border-slate-200 bg-slate-50 object-contain"
+                />
+                {message.text && (
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs text-slate-700">
+                    <span className="font-semibold text-slate-600">
+                      Caption:
+                    </span>{' '}
+                    {message.text}
+                  </div>
+                )}
+                <div>
+                  <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    Extracted text
+                  </p>
+                  <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm whitespace-pre-wrap text-slate-900">
+                    {formatExtractedImageText(message.transcript)}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {message.channel !== 'voice' && message.channel !== 'image' && (
+              <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm whitespace-pre-wrap text-slate-900">
+                {message.text || message.transcript || '(No message text)'}
+              </div>
+            )}
           </section>
 
           <section className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">

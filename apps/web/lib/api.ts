@@ -85,6 +85,7 @@ export interface InboxMessageItem {
   short_text: string;
   received_at: string;
   status: string;
+  error?: string | null;
   drafts: InboxMessageDraftChip[];
 }
 

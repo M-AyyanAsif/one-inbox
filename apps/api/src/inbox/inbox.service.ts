@@ -18,7 +18,7 @@ import {
   type ReassignDraft,
   type RejectDraft,
 } from '@one-inbox/shared';
-import { and, desc, eq, inArray, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, ne, or } from 'drizzle-orm';
 import { AgentService } from '../agent/agent.service';
 import {
   recomputeDraftChecks,
@@ -496,23 +496,29 @@ export class InboxService {
           : eq(drafts.department, user.department!),
       );
 
-    if (user.role !== 'admin' && draftRows.length === 0) {
-      return [];
-    }
-
     const messageIds = Array.from(new Set(draftRows.map((d) => d.message_id)));
+    const messageWhere =
+      user.role === 'admin'
+        ? undefined
+        : messageIds.length > 0
+          ? or(
+              inArray(messages.id, messageIds),
+              inArray(messages.status, ['processing_failed', 'failed']),
+            )
+          : inArray(messages.status, ['processing_failed', 'failed']);
+
     const messageRows = await db
       .select({
         id: messages.id,
         channel: messages.channel,
         text: messages.text,
+        transcript: messages.transcript,
         received_at: messages.received_at,
         status: messages.status,
+        error: messages.error,
       })
       .from(messages)
-      .where(
-        user.role === 'admin' ? undefined : inArray(messages.id, messageIds),
-      )
+      .where(messageWhere)
       .orderBy(desc(messages.received_at));
 
     const draftsByMessage = new Map<
@@ -526,7 +532,32 @@ export class InboxService {
     }
 
     return messageRows.map((m) => {
-      const rawText = m.text ?? '';
+      let rawText = m.text ?? '';
+      if (!rawText && m.transcript) {
+        if (m.channel === 'image') {
+          try {
+            const parsed = JSON.parse(m.transcript) as {
+              documentType?: string;
+              plotOrAccount?: string | null;
+              amount?: number | null;
+              text?: string | null;
+            };
+            const parts = [
+              parsed.documentType ? `[${parsed.documentType}]` : null,
+              parsed.plotOrAccount ?? null,
+              typeof parsed.amount === 'number'
+                ? `${parsed.amount.toLocaleString('en-US')} PKR`
+                : null,
+              parsed.text ?? null,
+            ].filter(Boolean);
+            rawText = parts.join(' · ');
+          } catch {
+            rawText = m.transcript;
+          }
+        } else {
+          rawText = m.transcript;
+        }
+      }
       const shortText =
         rawText.length > 120 ? `${rawText.slice(0, 120)}...` : rawText;
       return {
@@ -535,6 +566,7 @@ export class InboxService {
         short_text: shortText,
         received_at: m.received_at,
         status: m.status,
+        error: m.error,
         drafts: draftsByMessage.get(m.id) ?? [],
       };
     });
