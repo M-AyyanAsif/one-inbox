@@ -922,7 +922,7 @@ export function InboxView({ user }: { user: AuthUser }) {
           {createdDrafts !== null && (
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2.5 text-sm text-emerald-900">
               {createdDrafts.length === 0 ? (
-                <p>Processed message, but no drafts were created.</p>
+                <p>No action needed — no drafts were created.</p>
               ) : (
                 <ul className="space-y-1.5">
                   {createdDrafts.map((draft) => {
@@ -1099,8 +1099,10 @@ export function InboxView({ user }: { user: AuthUser }) {
                         <div className="mt-2.5 flex flex-wrap gap-2">
                           {msg.matchingDrafts.length === 0 ? (
                             !isFailed && (
-                              <span className="text-xs text-slate-400">
-                                No drafts generated
+                              <span className="inline-flex items-center rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600">
+                                {msg.status === 'no_action'
+                                  ? 'No action needed'
+                                  : 'No drafts generated'}
                               </span>
                             )
                           ) : (

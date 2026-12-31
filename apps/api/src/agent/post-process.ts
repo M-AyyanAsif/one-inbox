@@ -122,6 +122,7 @@ export interface StoredDraftFields {
   amounts: NormalizedAmount[];
   dates: Array<{ label: string; iso: string | null; note: string }>;
   dealer: string | null;
+  installmentsMentioned?: number | null;
   details: Record<string, string | number | boolean | null>;
 }
 
@@ -134,6 +135,7 @@ export interface RawLlmDraftRequest {
   amounts: DraftAmount[];
   dates: Array<{ label: string; iso: string | null; note: string }>;
   dealer: string | null;
+  installmentsMentioned?: number | null;
   detailsList: Array<{ key: string; value: string }>;
   questions: string[];
   flags: string[];
@@ -280,7 +282,28 @@ function extractClaimedDueInstallments(
   summary: string,
   details: Record<string, string>,
   messageText: string,
+  installmentsMentioned?: number | null,
 ): number | null {
+  const messagePatterns = [
+    /\b(\d+)\s*(?:overdue|due|unpaid|pending)\s*(?:installments?|qist(?:ein|ain)?)\b/i,
+    /\b(\d+)\s*(?:installments?|qist(?:ein|ain)?)\s*(?:overdue|due|unpaid|pending)\b/i,
+    /\b(?:installments?|qist(?:ein|ain)?)\s+(\d+)\s*(?:overdue|due|unpaid|pending)\b/i,
+  ];
+  for (const pattern of messagePatterns) {
+    const match = messageText.match(pattern);
+    if (match) {
+      return Number(match[1]);
+    }
+  }
+
+  if (
+    typeof installmentsMentioned === 'number' &&
+    Number.isInteger(installmentsMentioned) &&
+    installmentsMentioned >= 0
+  ) {
+    return installmentsMentioned;
+  }
+
   for (const key of [
     'due_installments',
     'overdue_installments',
@@ -293,11 +316,15 @@ function extractClaimedDueInstallments(
       if (m) return Number(m[1]);
     }
   }
-  const combined = `${messageText} ${summary} ${Object.values(details).join(' ')}`;
-  const match = combined.match(
-    /\b(\d+)\s*(?:overdue|due|unpaid)\s*installments?\b/i,
-  );
-  return match ? Number(match[1]) : null;
+
+  const combined = `${summary} ${Object.values(details).join(' ')}`;
+  for (const pattern of messagePatterns) {
+    const match = combined.match(pattern);
+    if (match) {
+      return Number(match[1]);
+    }
+  }
+  return null;
 }
 
 function ownerNameMatches(
@@ -356,21 +383,21 @@ function enforceRequiredQuestions(
       if (!fields.plot) {
         addQuestionIfMissing(
           questions,
-          /\bplot\b/i,
+          /\bplot\s*(?:number|no|#|label|id)\b|\bwhich\s+plot\b/i,
           'Which plot number is this booking/sale for?',
         );
       }
       if (!fields.personName) {
         addQuestionIfMissing(
           questions,
-          /\b(name|client|buyer)\b/i,
+          /\bname\b/i,
           "What is the client's name?",
         );
       }
       if (!fields.phone) {
         addQuestionIfMissing(
           questions,
-          /\b(phone|mobile|contact|number)\b/i,
+          /\b(phone|mobile|contact\s*(?:number|no|#)|phone\s*(?:number|no))\b/i,
           "What is the client's phone number?",
         );
       }
@@ -380,7 +407,7 @@ function enforceRequiredQuestions(
       if (!hasPrice) {
         addQuestionIfMissing(
           questions,
-          /\b(price|total)\b/i,
+          /\b(price|total\s*(?:price|amount|cost))\b/i,
           'What is the total agreed price for the plot?',
         );
       }
@@ -405,7 +432,7 @@ function enforceRequiredQuestions(
       if (!fields.plot) {
         addQuestionIfMissing(
           questions,
-          /\bplot\b/i,
+          /\bplot\s*(?:number|no|#|label|id)\b|\bwhich\s+plot\b/i,
           'Which plot number is this finance request for?',
         );
       }
@@ -437,7 +464,7 @@ function enforceRequiredQuestions(
         if (!hasPaidAmount) {
           addQuestionIfMissing(
             questions,
-            /\b(amount|how much)\b/i,
+            /\b(amount\s*(?:paid|deposited|transferred)|paid\s*amount|exact\s*amount|how\s*much\s*(?:was|did))\b/i,
             'What exact amount was paid?',
           );
         }
@@ -449,21 +476,21 @@ function enforceRequiredQuestions(
       if (!fields.plot) {
         addQuestionIfMissing(
           questions,
-          /\bplot\b/i,
+          /\bplot\s*(?:number|no|#|label|id)\b|\bwhich\s+plot\b/i,
           'Which plot number is this recovery update for?',
         );
       }
       if (!fields.personName) {
         addQuestionIfMissing(
           questions,
-          /\b(name|owner|contact)\b/i,
+          /\bname\b|\bwho\s+is\s+(?:the\s+)?(?:plot\s+)?owner\b/i,
           'Who is the plot owner or contact person?',
         );
       }
       if (fields.amounts.length === 0) {
         addQuestionIfMissing(
           questions,
-          /\b(promise.*amount|amount.*promise)\b/i,
+          /\b(promised?\s*(?:payment\s*)?amount|amount\s*(?:is\s*)?(?:being\s*)?promised|how\s*much.*promis)/i,
           'What payment amount is being promised?',
         );
       }
@@ -472,14 +499,14 @@ function enforceRequiredQuestions(
       if (!hasExactDate) {
         addQuestionIfMissing(
           questions,
-          /\b(exact date|promise.*date|when)\b/i,
+          /\b(exact\s*date|promised?\s*(?:payment\s*)?date|which\s*date)\b/i,
           'What is the exact date for the promised payment?',
         );
       } else if (vagueDates.length > 0) {
         const hint = vagueDates[0].note || vagueDates[0].label;
         addQuestionIfMissing(
           questions,
-          /\b(exact date|remaining.*date|january|when)\b/i,
+          /\b(exact\s*date\s*for|remaining\s*(?:payment\s*)?date)\b/i,
           hint
             ? `What is the exact date for "${hint}"?`
             : 'What is the exact date for the remaining payment?',
@@ -496,7 +523,7 @@ function enforceRequiredQuestions(
       if (mentionsRemaining && !hasRemainingAmount) {
         addQuestionIfMissing(
           questions,
-          /\b(remaining.*amount|balance.*amount|remaining)\b/i,
+          /\b(remaining\s*(?:exact\s*)?amount|balance\s*amount|how\s*much\s*(?:is\s*)?(?:remaining|left|balance))\b/i,
           'What is the exact remaining amount to be paid?',
         );
       }
@@ -515,7 +542,7 @@ function enforceRequiredQuestions(
       if (!hasLocation) {
         addQuestionIfMissing(
           questions,
-          /\b(plot|location|where|street|block)\b/i,
+          /\b(plot\s*(?:number|no)|location|which\s*(?:plot|street|block)|where)\b/i,
           'Which plot or location is this complaint about?',
         );
       }
@@ -533,14 +560,14 @@ function enforceRequiredQuestions(
       if (!fields.personName) {
         addQuestionIfMissing(
           questions,
-          /\b(name|client|lead)\b/i,
+          /\bname\b/i,
           "What is the inquirer's name?",
         );
       }
       if (!fields.phone) {
         addQuestionIfMissing(
           questions,
-          /\b(phone|mobile|contact|number)\b/i,
+          /\b(phone|mobile|contact\s*(?:number|no|#))\b/i,
           "What is the inquirer's phone number?",
         );
       }
@@ -563,14 +590,14 @@ function enforceRequiredQuestions(
       if (!fields.plot) {
         addQuestionIfMissing(
           questions,
-          /\bplot\b/i,
+          /\bplot\s*(?:number|no|#|label|id)\b|\bwhich\s+plot\b/i,
           'Which plot number is the transfer for?',
         );
       }
       if (!fields.personName) {
         addQuestionIfMissing(
           questions,
-          /\b(name|owner|buyer)\b/i,
+          /\bname\b/i,
           'Who is the buyer or owner for this transfer?',
         );
       }
@@ -583,7 +610,7 @@ function enforceRequiredQuestions(
       if (!hasStage) {
         addQuestionIfMissing(
           questions,
-          /\b(stage|ndc|possession)\b/i,
+          /\b(transfer\s*stage|current\s*stage|stage\s*of\s*(?:the\s*)?transfer|which\s*stage)\b/i,
           'What is the current stage of the transfer?',
         );
       }
@@ -629,6 +656,7 @@ export interface RecomputeDraftInput {
     amounts: DraftAmount[];
     dates: Array<{ label: string; iso: string | null; note: string }>;
     dealer: string | null;
+    installmentsMentioned?: number | null;
     details: Record<string, string | number | boolean | null>;
   };
   existingQuestions: string[];
@@ -703,6 +731,13 @@ export async function recomputeDraftChecks(
   }
 
   let normalizedPhone = input.fields.phone ? input.fields.phone.trim() : null;
+  if (
+    normalizedPhone &&
+    /@/.test(normalizedPhone) &&
+    !input.messageText.includes(normalizedPhone)
+  ) {
+    normalizedPhone = null;
+  }
   if (normalizedPhone) {
     const phoneCheck = normalizePakistaniPhone(normalizedPhone);
     normalizedPhone = phoneCheck.normalized;
@@ -749,6 +784,7 @@ export async function recomputeDraftChecks(
     })),
     dates,
     dealer,
+    installmentsMentioned: input.fields.installmentsMentioned ?? null,
     details,
     questions: input.existingQuestions.map((q) => q.trim()).filter(Boolean),
     flags: preservedFlags,
@@ -880,7 +916,9 @@ export async function recomputeDraftChecks(
         baseValidated.summary,
         detailsStr,
         input.messageText,
+        baseValidated.installmentsMentioned,
       );
+      baseValidated.installmentsMentioned = claimedDueCount;
       if (duesLookup.found) {
         if (baseValidated.department === 'recovery') {
           const totalStr = `${duesLookup.total_unpaid_pkr.toLocaleString('en-US')} PKR`;
@@ -899,14 +937,19 @@ export async function recomputeDraftChecks(
               `System shows ${duesLookup.overdue_count} overdue, total ${totalStr}`,
             );
           }
-        } else if (
-          claimedDueCount !== null &&
-          claimedDueCount !== duesLookup.overdue_count &&
-          claimedDueCount !== duesLookup.unpaid_count
-        ) {
-          baseValidated.flags.push(
-            `Claimed ${claimedDueCount} due installments for ${plotLookup.plot.label}, but DB shows ${duesLookup.overdue_count} overdue (${duesLookup.unpaid_count} unpaid).`,
-          );
+        } else if (claimedDueCount !== null) {
+          if (
+            claimedDueCount === duesLookup.overdue_count ||
+            claimedDueCount === duesLookup.unpaid_count
+          ) {
+            baseValidated.flags.push(
+              `Matches system: ${duesLookup.overdue_count} overdue`,
+            );
+          } else {
+            baseValidated.flags.push(
+              `Mismatch: message says ${claimedDueCount}, system shows ${duesLookup.overdue_count} overdue (${duesLookup.unpaid_count} unpaid).`,
+            );
+          }
         }
       }
     }
@@ -920,6 +963,7 @@ export async function recomputeDraftChecks(
     amounts: normalizedAmounts,
     dates: baseValidated.dates,
     dealer: baseValidated.dealer,
+    installmentsMentioned: baseValidated.installmentsMentioned,
     details: baseValidated.details,
   };
 
@@ -993,6 +1037,7 @@ export async function postProcessAgentRequests(
         amounts: raw.amounts,
         dates: raw.dates,
         dealer: raw.dealer,
+        installmentsMentioned: raw.installmentsMentioned ?? null,
         details,
       },
       existingQuestions: raw.questions,
@@ -1021,6 +1066,7 @@ export async function postProcessAgentRequests(
         amounts: [],
         dates: [],
         dealer: null,
+        installmentsMentioned: null,
         details: {},
       },
       questions: [],

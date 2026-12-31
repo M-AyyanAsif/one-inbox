@@ -66,6 +66,10 @@ function parseStoredFields(raw: Record<string, unknown>): StoredDraftFields {
     amounts,
     dates,
     dealer: typeof raw.dealer === 'string' ? raw.dealer : null,
+    installmentsMentioned:
+      typeof raw.installmentsMentioned === 'number'
+        ? raw.installmentsMentioned
+        : null,
     details,
   };
 }
@@ -131,7 +135,9 @@ export class InboxService {
 
     const [updatedMessage] = await db
       .update(messages)
-      .set({ status: 'processed' })
+      .set({
+        status: insertedDrafts.length === 0 ? 'no_action' : 'processed',
+      })
       .where(eq(messages.id, insertedMessage.id))
       .returning();
 
@@ -257,7 +263,10 @@ export class InboxService {
 
     const [updatedMessage] = await db
       .update(messages)
-      .set({ status: 'processed', error: null })
+      .set({
+        status: insertedDrafts.length === 0 ? 'no_action' : 'processed',
+        error: null,
+      })
       .where(eq(messages.id, messageRow.id))
       .returning();
 
@@ -349,7 +358,11 @@ export class InboxService {
       }
     }
 
-    if (existingDrafts.length > 0 || messageRow.status === 'processed') {
+    if (
+      existingDrafts.length > 0 ||
+      messageRow.status === 'processed' ||
+      messageRow.status === 'no_action'
+    ) {
       throw new ConflictException('Message has already been processed');
     }
 
@@ -409,7 +422,10 @@ export class InboxService {
 
       const [updatedMessage] = await db
         .update(messages)
-        .set({ status: 'processed', error: null })
+        .set({
+          status: insertedDrafts.length === 0 ? 'no_action' : 'processed',
+          error: null,
+        })
         .where(eq(messages.id, messageRow.id))
         .returning();
 
@@ -503,9 +519,9 @@ export class InboxService {
         : messageIds.length > 0
           ? or(
               inArray(messages.id, messageIds),
-              inArray(messages.status, ['processing_failed', 'failed']),
+              inArray(messages.status, ['processing_failed', 'failed', 'no_action']),
             )
-          : inArray(messages.status, ['processing_failed', 'failed']);
+          : inArray(messages.status, ['processing_failed', 'failed', 'no_action']);
 
     const messageRows = await db
       .select({

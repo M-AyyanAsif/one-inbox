@@ -164,11 +164,13 @@ function assertSafeDatabase(): void {
 function parseCliArgs(argv: string[]): {
   rescore: boolean;
   fresh: boolean;
+  retryFailed: boolean;
   onlyId: string | null;
 } {
   const cleaned = argv.filter((arg) => arg !== '--');
   let rescore = false;
   let fresh = false;
+  let retryFailed = false;
   let onlyId: string | null = null;
 
   for (let i = 0; i < cleaned.length; i++) {
@@ -177,6 +179,8 @@ function parseCliArgs(argv: string[]): {
       rescore = true;
     } else if (arg === '--fresh') {
       fresh = true;
+    } else if (arg === '--retry-failed') {
+      retryFailed = true;
     } else if (arg === '--only') {
       const next = cleaned[i + 1];
       if (!next || next.startsWith('--')) {
@@ -192,7 +196,7 @@ function parseCliArgs(argv: string[]): {
     }
   }
 
-  return { rescore, fresh, onlyId };
+  return { rescore, fresh, retryFailed, onlyId };
 }
 
 function loadCases(casesPath: string, onlyId: string | null): EvalCase[] {
@@ -603,10 +607,12 @@ function printConsoleReport(
     const depts = Array.from(new Set(r.drafts.map((d) => d.department))).join(
       ',',
     );
-    const failedNames = r.checks
-      .filter((c) => !c.passed)
-      .map((c) => c.name)
-      .join(', ');
+    const failedNames = r.errorMessage
+      ? `request: ${r.errorMessage}`
+      : r.checks
+          .filter((c) => !c.passed)
+          .map((c) => c.name)
+          .join(', ');
     console.log(
       `${padRight(r.evalCase.id, 34)} ${padRight(
         r.passed ? 'PASS' : 'FAIL',
@@ -739,11 +745,18 @@ async function run(): Promise<void> {
   const apiUrl =
     process.env.API_URL || `http://localhost:${process.env.PORT ?? 3001}`;
 
-  const casesNeedingLive = args.rescore
-    ? []
-    : cases.filter(
-        (c) => args.fresh || !fs.existsSync(getCachePath(cacheDir, c.id)),
-      );
+  const shouldRunLiveCase = (evalCase: EvalCase): boolean => {
+    if (args.rescore) return false;
+    if (args.fresh) return true;
+    const cached = readCache(getCachePath(cacheDir, evalCase.id));
+    if (!cached) return true;
+    if (args.retryFailed) {
+      return !scoreCase(evalCase, cached.drafts).every((c) => c.passed);
+    }
+    return false;
+  };
+
+  const casesNeedingLive = cases.filter(shouldRunLiveCase);
 
   let recordsBefore = 0;
   let recordsAfter = 0;
@@ -774,7 +787,9 @@ async function run(): Promise<void> {
 
       for (const evalCase of cases) {
         const cachePath = getCachePath(cacheDir, evalCase.id);
-        const cached = !args.fresh ? readCache(cachePath) : null;
+        const cached = !shouldRunLiveCase(evalCase)
+          ? readCache(cachePath)
+          : null;
 
         if (cached) {
           seenModelName = seenModelName ?? cached.model;
@@ -819,6 +834,7 @@ async function run(): Promise<void> {
           });
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
+          console.error(`  [${evalCase.id}] FAILED: ${msg}`);
           results.push({
             evalCase,
             source: 'error',

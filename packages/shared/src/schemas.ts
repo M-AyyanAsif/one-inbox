@@ -88,6 +88,7 @@ export const draftRequestSchema = z.object({
   amounts: z.array(draftAmountSchema),
   dates: z.array(draftDateSchema),
   dealer: z.string().nullable(),
+  installmentsMentioned: z.number().int().nonnegative().nullable().default(null),
   details: z.record(
     z.string(),
     z.union([z.string(), z.number(), z.boolean(), z.null()]),
@@ -127,6 +128,7 @@ export const patchDraftFieldsSchema = z
       }),
     ),
     dealer: z.string().trim().min(1).nullable(),
+    installmentsMentioned: z.number().int().nonnegative().nullable(),
     details: z.record(
       z.string(),
       z.union([z.string(), z.number(), z.boolean(), z.null()]),
