@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "pnpm --filter @one-inbox/shared build && pnpm --parallel --filter @one-inbox/api --filter @one-inbox/web dev",
     "build": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api build && pnpm --filter @one-inbox/web build",
-    "typecheck": "pnpm --filter @one-inbox/shared build && pnpm -r typecheck",
+    "typecheck": "pnpm --filter @one-inbox/shared build && pnpm -r typecheck && pnpm --filter @one-inbox/api exec tsc -p ../../evals/tsconfig.json --noEmit",
     "db:migrate": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api db:migrate",
     "db:seed": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api db:seed",
     "db:seed:sql": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api db:seed:sql",
@@ -17,7 +17,9 @@
     "samples:attacks": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api samples:attacks",
     "test:flow": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api test:flow",
     "test:media": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api test:media",
-    "test:mcp": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api test:mcp"
+    "test:mcp": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api test:mcp",
+    "eval": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api eval",
+    "eval:rescore": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api eval:rescore"
   },
   "devDependencies": {
     "typescript": "^5.8.2"

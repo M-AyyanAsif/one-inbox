@@ -19,7 +19,9 @@
     "samples:attacks": "tsx src/samples-attacks.ts",
     "test:flow": "tsx src/test-flow.ts",
     "test:media": "tsx src/test-media.ts",
-    "test:mcp": "tsx src/test-mcp.ts"
+    "test:mcp": "tsx src/test-mcp.ts",
+    "eval": "tsx ../../evals/run.ts",
+    "eval:rescore": "tsx ../../evals/run.ts --rescore"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.149",
