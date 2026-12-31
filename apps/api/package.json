@@ -18,10 +18,12 @@
     "samples": "tsx src/samples.ts",
     "samples:attacks": "tsx src/samples-attacks.ts",
     "test:flow": "tsx src/test-flow.ts",
-    "test:media": "tsx src/test-media.ts"
+    "test:media": "tsx src/test-media.ts",
+    "test:mcp": "tsx src/test-mcp.ts"
   },
   "dependencies": {
     "@ai-sdk/google": "^4.0.149",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "@nestjs/common": "^11.0.11",
     "@nestjs/core": "^11.0.11",
     "@nestjs/platform-express": "^11.0.11",

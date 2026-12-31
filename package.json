@@ -16,7 +16,8 @@
     "samples": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api samples",
     "samples:attacks": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api samples:attacks",
     "test:flow": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api test:flow",
-    "test:media": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api test:media"
+    "test:media": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api test:media",
+    "test:mcp": "pnpm --filter @one-inbox/shared build && pnpm --filter @one-inbox/api test:mcp"
   },
   "devDependencies": {
     "typescript": "^5.8.2"
