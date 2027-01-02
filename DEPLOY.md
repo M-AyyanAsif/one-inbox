@@ -76,7 +76,7 @@ Create a second Vercel project connected to the same repository with these setti
 | `NODE_ENV` | `production` |
 | `API_URL` | `https://one-inbox-api.vercel.app` (no trailing slash) |
 
-> **Important:** Next.js reads `API_URL` in `next.config.ts` **at build time** to bake the `/api/:path*` rewrite destination. Whenever you change `API_URL`, trigger a new deployment of `apps/web`.
+> **Important:** Next.js reads `API_URL` in `next.config.mjs` **at build time** to bake the `/api/:path*` rewrite destination. Whenever you change `API_URL`, trigger a new deployment of `apps/web`.
 
 ---
 

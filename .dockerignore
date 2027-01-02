@@ -1,0 +1,13 @@
+.git
+.env
+.env.*
+!.env.example
+node_modules
+**/node_modules
+**/dist
+apps/web/.next
+evals/.cache
+evals/RESULTS.md
+*.tsbuildinfo
+.turbo
+samples

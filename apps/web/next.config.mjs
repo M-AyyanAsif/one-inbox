@@ -1,11 +1,10 @@
-import type { NextConfig } from 'next';
-
+/** @type {import('next').NextConfig} */
 const apiUrl = (process.env.API_URL ?? 'http://localhost:3001').replace(
   /\/+$/,
   '',
 );
 
-const nextConfig: NextConfig = {
+const nextConfig = {
   transpilePackages: ['@one-inbox/shared'],
   experimental: {
     proxyTimeout: 120_000,
