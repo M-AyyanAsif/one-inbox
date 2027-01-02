@@ -15,8 +15,8 @@ services:
       test: ["CMD-SHELL", "pg_isready -U postgres -d one_inbox"]
       interval: 5s
       timeout: 5s
-      retries: 24
-      start_period: 120s
+      retries: 60
+      start_period: 30s
 
   api:
     build:
